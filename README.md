@@ -46,7 +46,7 @@ I originally started this project purely for my own convenience. Using yt-dlp di
 
 ### Contributions and Feedback
 
-Have an idea for a future update? Found a bug? Feel free to open an [Issue](../../issues) and share your suggestions or report problems. Feedback is always welcome!
+Have an idea for a future update? Found a bug? Feel free to open an [Issue](../../issues) and share your suggestions or report problems. Feedback is always welcome! (Maybe)
 
 ### Open Source
 
