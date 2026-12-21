@@ -4,7 +4,7 @@ DaunLoader — Windows desktop application for downloading video and audio from 
 
 ## Portable version
 
-1. Download `DaunLoader_v12_Portable.zip` from the GitHub Release.
+1. Download `DaunLoader_portable.zip` from the GitHub Release.
 2. Extract the **entire** archive to a folder.
 3. Run `DaunLoader.exe`.
 4. For YouTube support, run `install_youtube_support.bat` once and restart the app. This installs Deno for the current Windows user; an internet connection is required.
@@ -42,7 +42,7 @@ DaunLoader — приложение для Windows для скачивания �
 
 ### Запуск portable-версии
 
-1. Скачайте `DaunLoader_v12_Portable.zip` из GitHub Releases.
+1. Скачайте `DaunLoader_portable.zip` из GitHub Releases.
 2. Распакуйте весь архив в отдельную папку.
 3. Запустите `DaunLoader.exe` из этой папки. Не отделяйте EXE от `_internal`.
 4. Для поддержки YouTube один раз запустите `install_youtube_support.bat`, дождитесь завершения установки Deno и перезапустите приложение.
