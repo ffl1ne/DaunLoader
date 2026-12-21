@@ -36,6 +36,24 @@ The packaged app includes `yt-dlp`, `yt-dlp-ejs`, `curl-cffi`, PySide6 and FFmpe
 - User settings and download metadata are stored in the current user's AppData area, not in the application folder.
 - DaunLoader's own license has not been specified in this source package. Publishing the repository publicly does not, by itself, grant others permission to reuse or redistribute the project code; add a project `LICENSE` file when you choose the terms.
 
+## A Note from the Author
+
+I want to be completely transparent about how DaunLoader was created.
+
+I'm not claiming that I wrote this application entirely by myself. DaunLoader was developed entirely through AI-assisted "vibe coding", using **Google Gemini** and **ChatGPT**. The AI did most of the actual coding, while my role was mainly to come up with ideas, define requirements, test the application, check whether everything worked correctly, and find bugs along the way.
+
+I originally started this project purely for my own convenience. Using yt-dlp directly through the command line wasn't particularly comfortable for my everyday needs, so I wanted a simple desktop application with an interface that would make the whole process easier.
+
+### Contributions and Feedback
+
+Have an idea for a future update? Found a bug? Feel free to open an [Issue](../../issues) and share your suggestions or report problems. Feedback is always welcome!
+
+### Open Source
+
+DaunLoader is an open-source project. Feel free to explore the source code, fork the repository, modify the application, rebuild it, or adapt it to your own needs. Don't hesitate to experiment and make it your own!
+
+Thanks for checking out DaunLoader!
+
 ## Русский
 
 DaunLoader — приложение для Windows для скачивания видео и аудио с поддерживаемых платформ, конвертации форматов и настройки статических/анимированных фонов.
