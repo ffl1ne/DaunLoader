@@ -1,0 +1,2642 @@
+from __future__ import annotations
+
+import json
+import re
+import hashlib
+import tempfile
+import time
+import os
+from pathlib import Path
+import sys
+
+# Prefer GPU video decoding on Windows when the installed driver/backend supports it.
+# Qt Multimedia treats this as a priority list, not a mandatory decoder.
+if sys.platform == "win32":
+    os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "d3d11va,dxva2")
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QParallelAnimationGroup,
+    QRect,
+    QSize,
+    QRectF,
+    Qt,
+    QTimer,
+    QUrl,
+    QStandardPaths,
+    Property,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
+from PySide6.QtGui import QMovie, QImage
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QScrollArea,
+    QToolButton,
+    QFrame,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPlainTextEdit,
+    QProgressBar,
+    QAbstractItemView,
+    QPushButton,
+    QSlider,
+    QStackedWidget,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+    QMessageBox,
+    QSystemTrayIcon,
+    QMenu,
+    QSizeGrip,
+
+)
+
+from downloader import DownloadRequest, DownloadWorker, detect_source
+
+
+I18N = {
+    "RU": {
+        "nav_download": "Скачивание",
+        "nav_logs": "Логи и очередь",
+        "nav_settings": "Настройки",
+        "nav_library": "Скачанные файлы",
+        "library_empty": "Здесь появятся скачанные видео и аудио.",
+        "local_build": "LOCAL BUILD",
+        "ffmpeg_ok": "FFmpeg: найден",
+        "ffmpeg_missing": "FFmpeg: не найден",
+        "dl_title": "Скачивание медиа",
+        "dl_badge_idle": "YouTube / SC / TT / IG",
+        "dl_hint": "Вставь ссылку на ролик или трек, выбери режим и формат — всё остальное подхватится само.",
+        "url_placeholder": "Вставь ссылку сюда...",
+        "mode_av": "Видео + аудио",
+        "mode_audio": "Только аудио",
+        "mode_video": "Только видео",
+        "quality_label": "Качество:",
+        "quality_max": "Макс",
+        "format_label": "Формат:",
+        "audio_codec_label": "Аудиокодек:",
+        "audio_bitrate_label": "Битрейт:",
+        "btn_download": "Скачать",
+        "btn_cancel": "Отменить",
+        "status_ready": "Готов к работе",
+        "status_need_url": "Вставь ссылку.",
+        "status_error": "Ошибка",
+        "logs_title": "Логи yt-dlp",
+        "settings_title": "Настройки",
+        "dir_prefix": "Папка:",
+        "btn_pick_dir": "Выбрать папку",
+        "dir_dialog": "Папка сохранений",
+        "theme_title": "Оформление фона",
+        "btn_custom_bg": "Свой фон",
+        "btn_reset_bg": "По умолчанию",
+        "bg_dialog": "Выбор картинки фона",
+        "bg_filter": "Медиа (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.m4v *.mov *.avi *.mkv)",
+        "dim_label": "Затемнение:",
+        "tray_hide": "Скрыть в трей",
+        "tray_show": "Открыть DaunLoader",
+        "tray_exit": "Выход",
+        "tray_tip": "DaunLoader работает в фоне",
+        "minimize_to_tray": "Сворачивать в трей при закрытии",
+        "tray_hint": "При закрытии окно будет скрыто в системный трей.",
+        "clear_cache": "Очистить кэш обложек",
+        "cache_cleared": "Кэш обложек очищен.",
+        "source_other": "Другое",
+    },
+    "EN": {
+        "nav_download": "Download",
+        "nav_logs": "Logs, Queue",
+        "nav_settings": "Settings",
+        "nav_library": "Downloads",
+        "library_empty": "Your downloaded videos and audio will appear here.",
+        "local_build": "LOCAL BUILD",
+        "ffmpeg_ok": "FFmpeg: found",
+        "ffmpeg_missing": "FFmpeg: missing",
+        "dl_title": "Media Downloader",
+        "dl_badge_idle": "YouTube / SC / TT / IG",
+        "dl_hint": "Paste a video or track link, pick a mode and format — the rest adapts automatically.",
+        "url_placeholder": "Paste link here...",
+        "mode_av": "Video + Audio",
+        "mode_audio": "Audio Only",
+        "mode_video": "Video Only",
+        "quality_label": "Quality:",
+        "quality_max": "Max",
+        "format_label": "Format:",
+        "audio_codec_label": "Codec:",
+        "audio_bitrate_label": "Bitrate:",
+        "btn_download": "Download",
+        "btn_cancel": "Cancel",
+        "status_ready": "Ready",
+        "status_need_url": "Paste a link first.",
+        "status_error": "Error",
+        "logs_title": "yt-dlp Logs",
+        "settings_title": "Settings",
+        "dir_prefix": "Folder:",
+        "btn_pick_dir": "Choose Folder",
+        "dir_dialog": "Save Folder",
+        "theme_title": "Background Appearance",
+        "btn_custom_bg": "Custom BG",
+        "btn_reset_bg": "Default",
+        "bg_dialog": "Choose background image",
+        "bg_filter": "Media (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.m4v *.mov *.avi *.mkv)",
+        "dim_label": "Dimming:",
+        "tray_hide": "Hide to tray",
+        "tray_show": "Open DaunLoader",
+        "tray_exit": "Exit",
+        "tray_tip": "DaunLoader is running in the background",
+        "minimize_to_tray": "Hide to tray when closing",
+        "tray_hint": "When you close the window, it will stay in the system tray.",
+        "clear_cache": "Clear preview cache",
+        "cache_cleared": "Preview cache cleared.",
+        "source_other": "Other",
+    },
+}
+
+
+QSS = """
+QWidget#Shell {
+    background-color: #09090B;
+    color: #F4F4F5;
+}
+QFrame#TitleBar {
+    background-color: rgba(14, 14, 18, 0.72);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+}
+QFrame#Sidebar {
+    background-color: rgba(15, 15, 20, 0.60);
+    border-right: 1px solid rgba(255, 255, 255, 0.10);
+}
+QFrame#ProfileCard {
+    background-color: rgba(24, 24, 28, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+}
+QPushButton.WinBtn {
+    background: transparent;
+    border: none;
+    color: #D4D4D8;
+    font-family: "Segoe UI";
+    font-size: 15px;
+    font-weight: 400;
+    min-width: 42px;
+    max-width: 42px;
+    min-height: 32px;
+    max-height: 32px;
+    border-radius: 0px;
+    padding: 0px;
+}
+QPushButton.WinBtn:hover {
+    background-color: rgba(255, 255, 255, 0.13);
+    color: #FFFFFF;
+}
+QPushButton#CloseBtn:hover {
+    background-color: #E81123;
+    color: #FFFFFF;
+}
+QFrame#GlassCard {
+    background-color: rgba(18, 18, 22, 0.60);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 20px;
+}
+QLabel#PageTitle {
+    font-size: 24px;
+    font-weight: 700;
+    color: #FAFAFA;
+}
+QLabel#Muted {
+    color: #B4B4BC;
+    font-size: 13px;
+}
+QLabel#Badge {
+    color: #F4F4F5;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 9px;
+    padding: 4px 11px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLineEdit, QComboBox {
+    background-color: rgba(12, 12, 16, 0.72);
+    color: #F4F4F5;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 12px;
+    padding: 10px 13px;
+    font-size: 13px;
+}
+QLineEdit:focus, QComboBox:focus {
+    border-color: rgba(255, 255, 255, 0.52);
+}
+QComboBox { padding-right: 30px; }
+QComboBox::drop-down { border: 0; width: 28px; }
+QComboBox QAbstractItemView {
+    background: #17171D; color: #F4F4F5;
+    selection-background-color: #393943; selection-color: #FFFFFF;
+    border: 1px solid #555560; outline: 0;
+    padding: 5px;
+}
+QComboBox QAbstractItemView::item { min-height: 30px; padding: 5px 10px; }
+QPushButton#PrimaryBtn {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 13px;
+    padding: 12px 22px;
+    font-size: 14px;
+    font-weight: 700;
+}
+QPushButton#PrimaryBtn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.48);
+}
+QPushButton#SecondaryBtn {
+    background-color: transparent;
+    color: #E4E4E7;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#SecondaryBtn:hover {
+    border-color: rgba(255, 255, 255, 0.40);
+}
+QSlider::groove:horizontal {
+    height: 6px;
+    background: rgba(82, 82, 91, 0.55);
+    border-radius: 3px;
+}
+QSlider::handle:horizontal {
+    background: #F4F4F5;
+    width: 16px;
+    height: 16px;
+    margin: -5px 0;
+    border-radius: 8px;
+}
+QProgressBar {
+    background-color: rgba(12, 12, 16, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.17);
+    border-radius: 7px; padding: 1px; height: 12px;
+    text-align: center;
+}
+QProgressBar::chunk {
+    border-radius: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #A1A1AA, stop:1 #FAFAFA);
+}
+QPlainTextEdit {
+    background-color: rgba(12, 12, 16, 0.74);
+    color: #E4E4E7;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    padding: 10px;
+}
+"""
+
+
+def _find_logo_pixmap(project_dir: Path) -> QPixmap | None:
+    candidates = [
+        project_dir / "Clueless-4x.png",
+        project_dir / "logo.png",
+        project_dir / "assets" / "Clueless-4x.png",
+        project_dir / "assets" / "logo.png",
+    ]
+    for p in candidates:
+        if p.is_file():
+            pm = QPixmap(str(p))
+            if not pm.isNull():
+                return pm
+    return None
+
+
+def _draw_outline_selector(p: QPainter, rect: QRectF, radius: float = 11.0) -> None:
+    p.setBrush(Qt.NoBrush)
+    glow_pen = QPen(QColor(255, 255, 255, 24), 3.0)
+    p.setPen(glow_pen)
+    p.drawRoundedRect(rect, radius, radius)
+
+    pen = QPen(QColor(255, 255, 255, 160), 1.35)
+    p.setPen(pen)
+    p.drawRoundedRect(rect, radius, radius)
+
+
+class LangSwitch(QWidget):
+    langChanged = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(76, 28)
+        self.setCursor(Qt.PointingHandCursor)
+
+        self._lang = "RU"
+        self._thumb_x = 39.0
+
+        self._anim = QPropertyAnimation(self, b"thumbX", self)
+        self._anim.setDuration(240)
+        self._anim.setEasingCurve(QEasingCurve.InOutCubic)
+
+    def get_thumb_x(self) -> float:
+        return self._thumb_x
+
+    def set_thumb_x(self, val: float) -> None:
+        self._thumb_x = val
+        self.update()
+
+    thumbX = Property(float, get_thumb_x, set_thumb_x)
+
+    def set_lang(self, code: str, animate: bool = True) -> None:
+        code = "EN" if code.upper() == "EN" else "RU"
+        target_x = 3.0 if code == "EN" else 39.0
+        self._lang = code
+
+        self._anim.stop()
+        if animate:
+            self._anim.setStartValue(self._thumb_x)
+            self._anim.setEndValue(target_x)
+            self._anim.start()
+        else:
+            self._thumb_x = target_x
+            self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            new_lang = "EN" if self._lang == "RU" else "RU"
+            self.set_lang(new_lang, animate=True)
+            self.langChanged.emit(new_lang)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        p.setPen(QColor(255, 255, 255, 40))
+        p.setBrush(QColor(18, 18, 24, 215))
+        p.drawRoundedRect(rect, 7, 7)
+
+        thumb = QRectF(self._thumb_x, 3.0, 34.0, self.height() - 6.0)
+        p.setPen(QColor(255, 255, 255, 95))
+        p.setBrush(QColor(244, 244, 245, 238))
+        p.drawRoundedRect(thumb, 5, 5)
+
+        font = p.font()
+        font.setBold(True)
+        font.setPointSize(9)
+        p.setFont(font)
+
+        p.setPen(QColor("#09090B") if self._lang == "EN" else QColor("#A1A1AA"))
+        p.drawText(QRectF(3.0, 0.0, 34.0, self.height()), Qt.AlignCenter, "EN")
+
+        p.setPen(QColor("#09090B") if self._lang == "RU" else QColor("#A1A1AA"))
+        p.drawText(QRectF(39.0, 0.0, 34.0, self.height()), Qt.AlignCenter, "RU")
+        p.end()
+
+
+class LiquidNavBar(QWidget):
+    indexChanged = Signal(int)
+
+    def __init__(self, count: int = 3, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._count = count
+        self._item_h = 46.0
+        self._gap = 6.0
+        self._index = 0
+        self._slider_pos = 0.0
+        self._labels = [""] * count
+        self._icon_mode = False
+        self._icon_paths = [
+            Path(__file__).resolve().parent / "assets" / f"{name}.png"
+            for name in ("download", "logs", "library", "settings")
+        ]
+        self._icons = [QPixmap(str(path)) for path in self._icon_paths]
+
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(int(count * self._item_h + max(0, count - 1) * self._gap))
+
+        self._anim = QPropertyAnimation(self, b"sliderPos", self)
+        self._anim.setDuration(280)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def get_slider_pos(self) -> float:
+        return self._slider_pos
+
+    def set_slider_pos(self, val: float) -> None:
+        self._slider_pos = val
+        self.update()
+
+    sliderPos = Property(float, get_slider_pos, set_slider_pos)
+
+    def set_labels(self, labels: list[str]) -> None:
+        if len(labels) == self._count:
+            self._labels = list(labels)
+            self.update()
+
+    def set_icon_mode(self, enabled: bool) -> None:
+        self._icon_mode = bool(enabled)
+        self.update()
+
+    def current_index(self) -> int:
+        return self._index
+
+    def set_index(self, idx: int, animate: bool = True) -> None:
+        idx = max(0, min(self._count - 1, idx))
+        self._index = idx
+        self._anim.stop()
+        if animate:
+            self._anim.setStartValue(self._slider_pos)
+            self._anim.setEndValue(float(idx))
+            self._anim.start()
+        else:
+            self._slider_pos = float(idx)
+            self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.LeftButton:
+            return
+        step = self._item_h + self._gap
+        idx = int(event.position().y() // step)
+        idx = max(0, min(self._count - 1, idx))
+        if idx != self._index:
+            self.set_index(idx, animate=True)
+            self.indexChanged.emit(idx)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w = float(self.width())
+        step = self._item_h + self._gap
+        thumb_y = self._slider_pos * step
+        thumb = QRectF(1.0, thumb_y + 1.0, w - 2.0, self._item_h - 2.0)
+        _draw_outline_selector(p, thumb, radius=11.0)
+
+        font = p.font()
+        font.setPointSize(10)
+        font.setBold(True)
+        p.setFont(font)
+
+        for i, text in enumerate(self._labels):
+            active = abs(self._slider_pos - i) < 0.45
+            if self._icon_mode:
+                if i < len(self._icons) and not self._icons[i].isNull():
+                    pm = self._icons[i].scaled(23, 23, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    p.setOpacity(1.0 if active else 0.72)
+                    p.drawPixmap(int((w - pm.width()) / 2), int(i * step + (self._item_h - pm.height()) / 2), pm)
+                    p.setOpacity(1.0)
+            else:
+                r = QRectF(14.0, i * step, w - 20.0, self._item_h)
+                p.setPen(QColor("#FFFFFF") if active else QColor("#A1A1AA"))
+                p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.end()
+
+
+class LiquidModeBar(QWidget):
+    modeChanged = Signal(str)
+
+    MODES = ("av", "audio", "video")
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(44)
+        self.setCursor(Qt.PointingHandCursor)
+
+        self._index = 0
+        self._slider_pos = 0.0
+        self._labels = ["Видео + аудио", "Только аудио", "Только видео"]
+        self._locked = False
+
+        self._anim = QPropertyAnimation(self, b"sliderPos", self)
+        self._anim.setDuration(260)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def get_slider_pos(self) -> float:
+        return self._slider_pos
+
+    def set_slider_pos(self, val: float) -> None:
+        self._slider_pos = val
+        self.update()
+
+    sliderPos = Property(float, get_slider_pos, set_slider_pos)
+
+    def set_labels(self, labels: list[str]) -> None:
+        if len(labels) == 3:
+            self._labels = labels
+            self.update()
+
+    def current_mode(self) -> str:
+        return self.MODES[self._index]
+
+    def set_locked(self, locked: bool) -> None:
+        self._locked = locked
+        self.update()
+
+    def set_mode(self, mode: str, animate: bool = True) -> None:
+        if mode not in self.MODES:
+            return
+        idx = self.MODES.index(mode)
+        self._index = idx
+        self._anim.stop()
+        if animate:
+            self._anim.setStartValue(self._slider_pos)
+            self._anim.setEndValue(float(idx))
+            self._anim.start()
+        else:
+            self._slider_pos = float(idx)
+            self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.LeftButton or self._locked:
+            return
+        seg_w = self.width() / 3.0
+        idx = max(0, min(2, int(event.position().x() // seg_w)))
+        mode = self.MODES[idx]
+        if idx != self._index:
+            self.set_mode(mode, animate=True)
+            self.modeChanged.emit(mode)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        w, h = float(self.width()), float(self.height())
+        outer = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+
+        p.setPen(QColor(255, 255, 255, 34))
+        p.setBrush(QColor(12, 12, 16, 150))
+        p.drawRoundedRect(outer, 13.0, 13.0)
+
+        gap = 3.0
+        seg_w = (w - gap * 2.0) / 3.0
+        thumb_x = gap + self._slider_pos * seg_w
+        thumb = QRectF(thumb_x, gap, seg_w, h - gap * 2.0)
+        _draw_outline_selector(p, thumb, radius=10.0)
+
+        font = p.font()
+        font.setPointSize(10)
+        font.setBold(True)
+        p.setFont(font)
+
+        for i, text in enumerate(self._labels):
+            r = QRectF(gap + i * seg_w, 0.0, seg_w, h)
+            active = abs(self._slider_pos - i) < 0.45
+            if self._locked and i != 1:
+                col = QColor(113, 113, 122, 150)
+            else:
+                col = QColor("#FFFFFF") if active else QColor("#A1A1AA")
+            p.setPen(col)
+            p.drawText(r, Qt.AlignCenter, text)
+        p.end()
+
+
+class WavesBackground(QWidget):
+    """Background renderer for a still image, looping GIF or muted MP4."""
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._custom_path = ""
+        self._custom_pixmap: QPixmap | None = None
+        self._dimness = 55
+        self._rendered_cache: QPixmap | None = None
+        self._cache_key: tuple = ()
+        self._movie: QMovie | None = None
+        self._movie_scaled_cache: QPixmap | None = None
+        self._movie_cache_size = QSize()
+        self._player: QMediaPlayer | None = None
+        self._audio: QAudioOutput | None = None
+        self._video_sink: QVideoSink | None = None
+        self._video_frame: QPixmap | None = None
+        self._static_scaled_cache: QPixmap | None = None
+        self._static_cache_size = QSize()
+        self._last_video_present = 0.0
+        self._video_present_interval = 1.0 / 20.0
+        self._source_video_fps = 0.0
+        self._last_video_source_time = None
+        self._playback_allowed = True
+
+    def set_downloading(self, active: bool) -> None:
+        # Download activity is shown only by the dedicated progress bar.
+        # Keep the background static while a download is in progress.
+        return
+
+    def _stop_media(self) -> None:
+        if self._movie is not None:
+            self._movie.stop()
+            self._movie.deleteLater()
+            self._movie = None
+        self._movie_scaled_cache = None
+        self._movie_cache_size = QSize()
+        if self._player is not None:
+            self._player.stop()
+            self._player.deleteLater()
+            self._player = None
+        if self._audio is not None:
+            self._audio.deleteLater()
+            self._audio = None
+        if self._video_sink is not None:
+            self._video_sink.deleteLater()
+            self._video_sink = None
+        self._video_frame = None
+        self._static_scaled_cache = None
+        self._static_cache_size = QSize()
+        self._last_video_present = 0.0
+        self._source_video_fps = 0.0
+        self._last_video_source_time = None
+
+    def _sync_playback(self) -> None:
+        if self._movie is not None:
+            if self._playback_allowed:
+                if self._movie.state() == QMovie.MovieState.NotRunning:
+                    self._movie.start()
+                else:
+                    self._movie.setPaused(False)
+            else:
+                self._movie.setPaused(True)
+        if self._player is not None:
+            if self._playback_allowed:
+                self._player.play()
+            else:
+                self._player.pause()
+
+    def set_playback_allowed(self, allowed: bool) -> None:
+        self._playback_allowed = bool(allowed)
+        self._sync_playback()
+
+    def _movie_frame_changed(self, _frame_number: int) -> None:
+        # Invalidate only the scaled frame; the source animation remains untouched.
+        self._movie_scaled_cache = None
+        self.update()
+
+    def _restart_movie(self) -> None:
+        # Some GIFs do not contain an infinite-loop extension. Restart those
+        # when the decoder reaches the end, but never while the window is hidden.
+        movie = self._movie
+        if movie is not None and self._playback_allowed:
+            QTimer.singleShot(0, lambda m=movie: m.start() if self._movie is m and self._playback_allowed else None)
+
+    def _update_movie_decode_size(self) -> None:
+        if self._movie is None:
+            return
+        source_size = self._movie.frameRect().size()
+        if source_size.isEmpty():
+            source_size = self._movie.currentPixmap().size()
+        if source_size.isEmpty():
+            return
+        target = QSize(max(1, self.width()), max(1, self.height()))
+        decode_size = source_size.scaled(target, Qt.KeepAspectRatioByExpanding)
+        if self._movie.scaledSize() != decode_size:
+            self._movie.setScaledSize(decode_size)
+            self._movie_scaled_cache = None
+
+    def _scaled_movie_frame(self) -> QPixmap:
+        if self._movie is None:
+            return QPixmap()
+        source = self._movie.currentPixmap()
+        if source.isNull():
+            return QPixmap()
+        target = QSize(max(1, self.width()), max(1, self.height()))
+        if self._movie_scaled_cache is None or self._movie_cache_size != target:
+            self._movie_scaled_cache = source
+            self._movie_cache_size = target
+        return self._movie_scaled_cache
+
+    def apply_style(self, image_path: str, dimness: int) -> None:
+        image_path = image_path or ""
+        self._dimness = max(0, min(95, int(dimness)))
+        if image_path != self._custom_path:
+            self._stop_media()
+            self._custom_path = image_path
+            self._custom_pixmap = None
+            self._cache_key = ()
+            path = Path(image_path) if image_path else None
+            suffix = path.suffix.lower() if path else ""
+            if path and path.is_file() and suffix == ".gif":
+                self._movie = QMovie(str(path))
+                # CacheNone avoids retaining every decoded frame in RAM. The
+                # current frame is scaled once and reused by paintEvent.
+                self._movie.setCacheMode(QMovie.CacheNone)
+                self._movie.jumpToFrame(0)
+                # QMovie decodes every frame on its own timer. Slow only high-FPS
+                # GIFs to a practical 15/20 FPS ceiling, reducing decoder work.
+                delay_ms = max(1, int(self._movie.nextFrameDelay()))
+                source_fps = 1000.0 / delay_ms
+                target_fps = 15.0 if source_fps > 30.0 else 20.0
+                if source_fps > target_fps:
+                    self._movie.setSpeed(max(1, min(100, int(target_fps * 100.0 / source_fps))))
+                self._update_movie_decode_size()
+                self._movie.frameChanged.connect(self._movie_frame_changed)
+                self._movie.finished.connect(self._restart_movie)
+                self._sync_playback()
+            elif path and path.is_file() and suffix in {".mp4", ".m4v", ".mov", ".avi", ".mkv"}:
+                self._player = QMediaPlayer(self)
+                self._audio = QAudioOutput(self)
+                self._audio.setMuted(True)
+                self._player.setAudioOutput(self._audio)
+                self._video_sink = QVideoSink(self)
+                self._video_sink.videoFrameChanged.connect(self._on_video_frame)
+                self._player.setVideoOutput(self._video_sink)
+                self._player.setLoops(QMediaPlayer.Loops.Infinite)
+                # Keep native playback speed; throttle expensive frame conversion,
+                # scaling and QWidget updates instead of slowing the actual video.
+                self._video_present_interval = 1.0 / 20.0
+                self._player.setSource(QUrl.fromLocalFile(str(path.resolve())))
+                self._sync_playback()
+            elif path and path.is_file():
+                pm = QPixmap(str(path))
+                self._custom_pixmap = pm if not pm.isNull() else None
+        self.update()
+
+    def _on_video_frame(self, frame) -> None:
+        if not self._playback_allowed or not frame.isValid():
+            return
+        now = time.monotonic()
+        # QVideoFrame timestamps are in microseconds. Detect the source cadence
+        # without converting the frame, then choose a 20/15 FPS presentation cap.
+        try:
+            source_time = int(frame.startTime())
+            if self._last_video_source_time is not None and source_time > self._last_video_source_time:
+                delta_us = source_time - self._last_video_source_time
+                if delta_us > 0:
+                    self._source_video_fps = 1_000_000.0 / delta_us
+                    target_fps = 15.0 if self._source_video_fps > 30.0 else 20.0
+                    self._video_present_interval = 1.0 / target_fps
+            if source_time >= 0:
+                self._last_video_source_time = source_time
+        except (AttributeError, TypeError, ValueError):
+            pass
+        # Avoid converting/scaling every decoded frame; only present at the cap.
+        if now - self._last_video_present < self._video_present_interval:
+            return
+        self._last_video_present = now
+        image = frame.toImage()
+        if image.isNull():
+            return
+        # Scale the QImage before creating a QPixmap to keep the GUI-side copy
+        # small and avoid retaining full-resolution decoded frames.
+        target_w, target_h = max(1, self.width()), max(1, self.height())
+        scaled = image.scaled(
+            target_w, target_h, Qt.KeepAspectRatioByExpanding, Qt.FastTransformation
+        )
+        x = max(0, (scaled.width() - target_w) // 2)
+        y = max(0, (scaled.height() - target_h) // 2)
+        self._video_frame = QPixmap.fromImage(scaled.copy(x, y, target_w, target_h))
+        self.update()
+
+    def _build_waves_pixmap(self, w: int, h: int) -> QPixmap:
+        pm = QPixmap(w, h)
+        pm.fill(QColor("#09090B"))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        base = QLinearGradient(0, 0, w, h)
+        base.setColorAt(0.0, QColor("#09090B"))
+        base.setColorAt(0.5, QColor("#18181B"))
+        base.setColorAt(1.0, QColor("#09090B"))
+        p.fillRect(QRectF(0, 0, w, h), base)
+        p.end()
+        return pm
+
+    def _fit_cover(self, pm: QPixmap, w: int, h: int) -> QPixmap:
+        scaled = pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        x = max(0, (scaled.width() - w) // 2)
+        y = max(0, (scaled.height() - h) // 2)
+        return scaled.copy(x, y, w, h)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        if self._movie is not None and not self._movie.currentPixmap().isNull():
+            pm = self._scaled_movie_frame()
+        elif self._player is not None and self._video_frame is not None:
+            pm = self._video_frame
+        elif self._custom_pixmap is not None:
+            target = QSize(w, h)
+            if self._static_scaled_cache is None or self._static_cache_size != target:
+                self._static_scaled_cache = self._fit_cover(self._custom_pixmap, w, h)
+                self._static_cache_size = target
+            pm = self._static_scaled_cache
+        else:
+            key = (w, h)
+            if self._rendered_cache is None or self._cache_key != key:
+                self._rendered_cache = self._build_waves_pixmap(w, h)
+                self._cache_key = key
+            pm = self._rendered_cache
+        p.drawPixmap(0, 0, pm)
+        if self._dimness:
+            p.fillRect(self.rect(), QColor(9, 9, 11, int(self._dimness / 100 * 255)))
+        p.end()
+
+
+class SplashProgressOverlay(QWidget):
+    """Заставка: курсор проходит слева направо, открывая название."""
+
+    finished = Signal()
+
+    def __init__(self, parent: QWidget, title: str = "DaunLoader") -> None:
+        super().__init__(parent)
+        self._title = title
+        self._bg_alpha = 1.0
+        self._cursor_progress = 0.0
+        self._started = False
+
+        # Курсор плавно проходит по строке и открывает текст за собой.
+        self._cursor_anim = QPropertyAnimation(self, b"cursorProgress", self)
+        self._cursor_anim.setDuration(1450)
+        self._cursor_anim.setStartValue(0.0)
+        self._cursor_anim.setEndValue(1.0)
+        self._cursor_anim.setEasingCurve(QEasingCurve.InOutCubic)
+        self._cursor_anim.finished.connect(self._after_reveal)
+
+        self._fade_anim = QPropertyAnimation(self, b"bgAlpha", self)
+        self._fade_anim.setDuration(420)
+        self._fade_anim.setStartValue(1.0)
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.setEasingCurve(QEasingCurve.InOutCubic)
+        self._fade_anim.finished.connect(self._done)
+
+    def get_cursor_progress(self) -> float:
+        return self._cursor_progress
+
+    def set_cursor_progress(self, value: float) -> None:
+        self._cursor_progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    cursorProgress = Property(float, get_cursor_progress, set_cursor_progress)
+
+    def get_bg_alpha(self) -> float:
+        return self._bg_alpha
+
+    def set_bg_alpha(self, value: float) -> None:
+        self._bg_alpha = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    bgAlpha = Property(float, get_bg_alpha, set_bg_alpha)
+
+    def play(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        self._cursor_progress = 0.0
+        self._bg_alpha = 1.0
+        self.setGeometry(self.parentWidget().rect())
+        self.raise_()
+        self.show()
+        self._cursor_anim.start()
+
+    def _after_reveal(self) -> None:
+        # Дать названию немного постоять, затем убрать заставку.
+        QTimer.singleShot(650, self._fade_anim.start)
+
+    def _done(self) -> None:
+        self.hide()
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.finished.emit()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.fillRect(self.rect(), QColor(0, 0, 0, int(round(self._bg_alpha * 255))))
+
+        font = p.font()
+        font.setPointSize(28)
+        font.setBold(True)
+        p.setFont(font)
+        metrics = p.fontMetrics()
+        text_width = metrics.horizontalAdvance(self._title)
+        text_x = (self.width() - text_width) / 2.0
+        baseline_y = self.height() * 0.40 + 42
+        revealed_width = text_width * self._cursor_progress
+
+        # Рисуем текст только до текущего положения светящейся «палочки».
+        p.save()
+        p.setClipRect(QRectF(text_x, baseline_y - metrics.ascent(), revealed_width + 1, metrics.height()))
+        p.setPen(QColor(250, 250, 250, int(round(self._bg_alpha * 255))))
+        p.drawText(QPointF(text_x, baseline_y), self._title)
+        p.restore()
+
+        if self._cursor_progress < 1.0 and self._bg_alpha > 0.0:
+            cursor_x = text_x + revealed_width
+            cursor_top = baseline_y - metrics.ascent() - 3
+            cursor_bottom = baseline_y + metrics.descent() + 3
+            p.setPen(QPen(QColor(245, 245, 245, int(round(self._bg_alpha * 255))), 2.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(cursor_x, cursor_top), QPointF(cursor_x, cursor_bottom))
+        p.end()
+
+
+class TopRevealPageHost(QWidget):
+    """Плавный переход страниц: лёгкое движение снизу вверх и проявление."""
+
+    def __init__(self, stack: QStackedWidget, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._stack = stack
+        self._animation_group: QParallelAnimationGroup | None = None
+        self._effects: dict[QWidget, QGraphicsOpacityEffect] = {}
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self._stack)
+
+    def switch_to(self, index: int) -> None:
+        if index < 0 or index >= self._stack.count():
+            return
+        if index == self._stack.currentIndex():
+            return
+
+        if self._animation_group is not None:
+            self._animation_group.stop()
+            self._animation_group.deleteLater()
+            self._animation_group = None
+
+        self._stack.setCurrentIndex(index)
+        page = self._stack.widget(index)
+        if page is None:
+            return
+
+        effect = self._effects.get(page)
+        if effect is None:
+            effect = QGraphicsOpacityEffect(page)
+            page.setGraphicsEffect(effect)
+            self._effects[page] = effect
+
+        page.show()
+        self._stack.layout().activate()
+        target_geometry = self._stack.rect()
+        page.setGeometry(target_geometry.translated(0, 14))
+        effect.setOpacity(0.0)
+
+        group = QParallelAnimationGroup(self)
+        opacity_anim = QPropertyAnimation(effect, b"opacity", group)
+        opacity_anim.setDuration(360)
+        opacity_anim.setStartValue(0.0)
+        opacity_anim.setEndValue(1.0)
+        opacity_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        geometry_anim = QPropertyAnimation(page, b"geometry", group)
+        geometry_anim.setDuration(380)
+        geometry_anim.setStartValue(target_geometry.translated(0, 14))
+        geometry_anim.setEndValue(target_geometry)
+        geometry_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        def finish(g=group, e=effect, p=page, rect=target_geometry):
+            p.setGeometry(rect)
+            e.setOpacity(1.0)
+            if self._animation_group is g:
+                self._animation_group = None
+            g.deleteLater()
+
+        group.finished.connect(finish)
+        self._animation_group = group
+        group.start()
+
+
+class TraySwitch(QCheckBox):
+    """Compact animated pill switch: muted when off, softly glowing white when on."""
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(54, 30)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet("QCheckBox { spacing: 0px; background: transparent; }")
+        self._knob_x = 3.0
+        self._anim = QPropertyAnimation(self, b"knobX", self)
+        self._anim.setDuration(190)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.toggled.connect(self._move_knob)
+
+    def get_knob_x(self) -> float:
+        return self._knob_x
+
+    def set_knob_x(self, value: float) -> None:
+        self._knob_x = value
+        self.update()
+
+    knobX = Property(float, get_knob_x, set_knob_x)
+
+    def _move_knob(self, checked: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._knob_x)
+        self._anim.setEndValue(27.0 if checked else 3.0)
+        self._anim.start()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        # QCheckBox's native hit target is the tiny indicator. This switch is
+        # custom-painted, so make the entire pill clickable.
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.setChecked(not self.isChecked())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        track = QRectF(1, 1, 52, 28)
+        if self.isChecked():
+            p.setPen(QPen(QColor(255, 255, 255, 210), 1))
+            p.setBrush(QColor(245, 247, 250, 95))
+            p.drawRoundedRect(track, 14, 14)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 38))
+            p.drawEllipse(QRectF(22, 0, 32, 30))
+        else:
+            p.setPen(QPen(QColor(180, 190, 205, 65), 1))
+            p.setBrush(QColor(120, 130, 145, 42))
+            p.drawRoundedRect(track, 14, 14)
+        knob = QRectF(self._knob_x, 3, 24, 24)
+        if self.isChecked():
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 48))
+            p.drawEllipse(knob.adjusted(-2, -2, 2, 2))
+        p.setPen(QPen(QColor(255, 255, 255, 220 if self.isChecked() else 135), 0.8))
+        p.setBrush(QColor(255, 255, 255, 255 if self.isChecked() else 165))
+        p.drawEllipse(knob)
+
+
+class ProResWarningDialog(QDialog):
+    """Compact dark warning shown when the CPU-heavy ProRes format is selected."""
+
+    def __init__(self, language: str = "RU", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.language = "EN" if str(language).upper() == "EN" else "RU"
+        is_en = self.language == "EN"
+        self.setModal(True)
+        self.setWindowTitle("ProRes encoding" if is_en else "Кодирование ProRes")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setFixedWidth(438)
+        # Smooth, restrained entrance/exit animation for the warning dialog.
+        self._intro_started = False
+        self._close_animation_started = False
+        self._dialog_animation: QParallelAnimationGroup | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(2, 2, 2, 2)
+        outer.setSpacing(0)
+
+        card = QFrame(self)
+        card.setObjectName("ProResWarningCard")
+        card.setStyleSheet("""
+            QFrame#ProResWarningCard {
+                background: #17171D;
+                border: 1px solid rgba(255,255,255,0.16);
+                border-radius: 18px;
+            }
+        """)
+        outer.addWidget(card)
+        self._warning_card = card
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(22, 21, 22, 19)
+        layout.setSpacing(15)
+
+        heading = QHBoxLayout()
+        heading.setSpacing(12)
+        icon = QLabel("!")
+        icon.setAlignment(Qt.AlignCenter)
+        icon.setFixedSize(38, 38)
+        icon.setStyleSheet("""
+            QLabel {
+                color: #F2C47C;
+                background: rgba(214, 157, 72, 0.15);
+                border: 1px solid rgba(235, 183, 105, 0.30);
+                border-radius: 12px;
+                font-family: 'Segoe UI';
+                font-size: 21px;
+                font-weight: 700;
+            }
+        """)
+        heading.addWidget(icon, 0, Qt.AlignTop)
+
+        title_box = QVBoxLayout()
+        title_box.setSpacing(3)
+        title = QLabel("High CPU usage" if is_en else "Высокая нагрузка на процессор")
+        title.setStyleSheet("color: #F4F4F5; font-size: 17px; font-weight: 700; background: transparent;")
+        subtitle = QLabel("ProRes (MOV, CPU)" if is_en else "Формат ProRes (MOV, CPU)")
+        subtitle.setStyleSheet("color: #A1A1AA; font-size: 12px; background: transparent;")
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        heading.addLayout(title_box, 1)
+        layout.addLayout(heading)
+
+        message = QLabel(
+            "ProRes encoding is performed on the processor. It can take noticeably longer "
+            "and keep CPU usage very high during processing. For faster conversion, consider "
+            "H.264 (MOV, GPU)."
+            if is_en else
+            "Кодирование ProRes выполняется на процессоре. Обработка может занять заметно "
+            "больше времени и сильно загрузить CPU. Для более быстрой конвертации можно "
+            "выбрать H.264 (MOV, GPU)."
+        )
+        message.setWordWrap(True)
+        message.setStyleSheet("color: #D4D4D8; font-size: 13px; line-height: 1.35; background: transparent;")
+        layout.addWidget(message)
+
+        remember_box = QFrame()
+        remember_box.setObjectName("RememberWarningBox")
+        remember_box.setStyleSheet("""
+            QFrame#RememberWarningBox {
+                background: rgba(255,255,255,0.045);
+                border: 1px solid rgba(255,255,255,0.10);
+                border-radius: 11px;
+            }
+        """)
+        remember_layout = QHBoxLayout(remember_box)
+        remember_layout.setContentsMargins(12, 9, 12, 9)
+        remember_layout.setSpacing(9)
+        self.suppress_checkbox = QCheckBox("Don't show this again" if is_en else "Больше не показывать")
+        self.suppress_checkbox.setObjectName("SuppressProResWarning")
+        self.suppress_checkbox.setCursor(Qt.PointingHandCursor)
+        self.suppress_checkbox.setStyleSheet("""
+            QCheckBox#SuppressProResWarning {
+                color: #D4D4D8;
+                font-size: 12px;
+                spacing: 9px;
+                background: transparent;
+                border: none;
+            }
+            QCheckBox#SuppressProResWarning::indicator {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                border: 1px solid rgba(255,255,255,0.30);
+                background: rgba(12,12,16,0.75);
+            }
+            QCheckBox#SuppressProResWarning::indicator:hover {
+                border-color: rgba(235,183,105,0.85);
+                background: rgba(235,183,105,0.08);
+            }
+            QCheckBox#SuppressProResWarning::indicator:checked {
+                background: #D9A85F;
+                border: 1px solid #E7BC7A;
+            }
+        """)
+        remember_layout.addWidget(self.suppress_checkbox)
+        remember_layout.addStretch(1)
+        layout.addWidget(remember_box)
+
+        button_row = QHBoxLayout()
+        button_row.addStretch(1)
+        self.confirm_button = QPushButton("Got it" if is_en else "Понятно")
+        self.confirm_button.setObjectName("ProResWarningConfirm")
+        self.confirm_button.setCursor(Qt.PointingHandCursor)
+        self.confirm_button.setFixedHeight(38)
+        self.confirm_button.setMinimumWidth(112)
+        self.confirm_button.setStyleSheet("""
+            QPushButton#ProResWarningConfirm {
+                color: #17130D;
+                background: #E2B66F;
+                border: 1px solid #F0C987;
+                border-radius: 10px;
+                padding: 0 18px;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            QPushButton#ProResWarningConfirm:hover { background: #ECC783; }
+            QPushButton#ProResWarningConfirm:pressed { background: #C9954B; }
+        """)
+        self.confirm_button.clicked.connect(self.accept)
+        button_row.addWidget(self.confirm_button)
+        layout.addLayout(button_row)
+        self.confirm_button.setDefault(True)
+        self.confirm_button.setFocus()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._intro_started:
+            return
+        self._intro_started = True
+        # Defer until Qt has laid out and positioned the dialog. Starting at
+        # zero opacity prevents a one-frame flash before the animation begins.
+        self.setWindowOpacity(0.0)
+        QTimer.singleShot(0, self._start_entrance_animation)
+
+    def _start_entrance_animation(self) -> None:
+        if not self.isVisible() or self._close_animation_started:
+            return
+        final_geometry = self.geometry()
+        start_geometry = QRect(final_geometry)
+        start_geometry.translate(0, 10)
+        self.setGeometry(start_geometry)
+
+        group = QParallelAnimationGroup(self)
+        opacity = QPropertyAnimation(self, b"windowOpacity", group)
+        opacity.setDuration(230)
+        opacity.setStartValue(0.0)
+        opacity.setEndValue(1.0)
+        opacity.setEasingCurve(QEasingCurve.OutCubic)
+
+        movement = QPropertyAnimation(self, b"geometry", group)
+        movement.setDuration(270)
+        movement.setStartValue(start_geometry)
+        movement.setEndValue(final_geometry)
+        movement.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._dialog_animation = group
+        group.finished.connect(lambda g=group: self._finish_dialog_animation(g))
+        group.start()
+
+    def _finish_dialog_animation(self, group: QParallelAnimationGroup) -> None:
+        if self._dialog_animation is group:
+            self._dialog_animation = None
+        group.deleteLater()
+
+    def _animate_dialog_close(self, result: int) -> None:
+        if self._close_animation_started:
+            return
+        if not self.isVisible():
+            QDialog.done(self, result)
+            return
+        self._close_animation_started = True
+        if self._dialog_animation is not None:
+            self._dialog_animation.stop()
+            self._dialog_animation.deleteLater()
+            self._dialog_animation = None
+
+        start_geometry = self.geometry()
+        end_geometry = QRect(start_geometry)
+        end_geometry.translate(0, 5)
+
+        group = QParallelAnimationGroup(self)
+        opacity = QPropertyAnimation(self, b"windowOpacity", group)
+        opacity.setDuration(130)
+        opacity.setStartValue(self.windowOpacity())
+        opacity.setEndValue(0.0)
+        opacity.setEasingCurve(QEasingCurve.InCubic)
+
+        movement = QPropertyAnimation(self, b"geometry", group)
+        movement.setDuration(150)
+        movement.setStartValue(start_geometry)
+        movement.setEndValue(end_geometry)
+        movement.setEasingCurve(QEasingCurve.InCubic)
+
+        self._dialog_animation = group
+        group.finished.connect(lambda r=result: QDialog.done(self, r))
+        group.start()
+
+    def accept(self) -> None:
+        self._animate_dialog_close(QDialog.Accepted)
+
+    def reject(self) -> None:
+        self._animate_dialog_close(QDialog.Rejected)
+
+
+class DaunLoaderWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setWindowTitle("DaunLoader")
+        self.resize(980, 620)
+        self.setMinimumSize(820, 540)
+
+        self._drag_pos: QPoint | None = None
+        self._worker: DownloadWorker | None = None
+        self._closing = False
+        self._allow_close = False
+        self._window_action_anim: QPropertyAnimation | None = None
+        self._window_restore_geometry: QRect | None = None
+        self._was_minimized = False
+        self._custom_maximized = False
+        self._thumb_net = QNetworkAccessManager(self)
+        self._thumb_replies: dict = {}
+        # Кэш обложек хранится отдельно от папки загрузок и не попадает в библиотеку медиа.
+        self._preview_dir = Path(tempfile.gettempdir()) / "DaunLoader_Previews"
+        self._preview_dir.mkdir(parents=True, exist_ok=True)
+        # PyInstaller stores bundled resources in sys._MEIPASS (the _internal
+        # directory in one-folder builds). In source mode, use this file's folder.
+        self._project_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+        # Downloads must be written to a user-writable location, never beside the
+        # bundled EXE or inside PyInstaller's read-only resource directory.
+        downloads_root = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        if not downloads_root:
+            downloads_root = str(Path.home() / "Downloads")
+        self._output_dir = Path(downloads_root) / "DaunLoader"
+
+        # Settings and library metadata are stored outside the application bundle.
+        config_location = QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation)
+        config_root = Path(config_location) if config_location else (Path.home() / ".daunloader")
+        self._settings_file = config_root / "DaunLoader" / "ui_settings.json"
+        app_data_location = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+        app_data_root = Path(app_data_location) if app_data_location else (Path.home() / ".daunloader")
+        self._app_data_root = app_data_root / "DaunLoader"
+        self._app_data_settings_file = app_data_root / "ui_settings.json"
+        self._legacy_settings_file = self._project_dir / "ui_settings.json"
+        self._download_meta_file = self._app_data_root / "download_metadata.json"
+        self._download_metadata: dict[str, dict] = {}
+        self._load_download_metadata()
+        self._ffmpeg_ok = (self._project_dir / "ffmpeg.exe").exists()
+        self._logo_pm = _find_logo_pixmap(self._project_dir)
+
+        if self._logo_pm is not None and not self._logo_pm.isNull():
+            self.setWindowIcon(QIcon(self._logo_pm))
+
+        self._ui_cfg = {
+            "bg_image": str(self._project_dir / "assets" / "default_background.webp"),
+            "dimness": 55,
+            "output_dir": str(self._output_dir),
+            "lang": "RU",
+            "minimize_to_tray": True,
+            "suppress_prores_warning": False,
+        }
+        self._load_settings()
+        self._output_dir = Path(self._ui_cfg["output_dir"])
+        try:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
+            self._app_data_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            # Recover to the standard Downloads folder if a previously saved
+            # custom path is no longer writable.
+            fallback_downloads = Path(downloads_root) / "DaunLoader"
+            fallback_downloads.mkdir(parents=True, exist_ok=True)
+            self._output_dir = fallback_downloads
+            self._ui_cfg["output_dir"] = str(fallback_downloads)
+            self._save_settings()
+            if hasattr(self, "logs_view"):
+                self.logs_view.appendPlainText(f"Папка загрузок недоступна, использую {fallback_downloads}: {exc}")
+        self._lang = "EN" if str(self._ui_cfg.get("lang", "RU")).upper() == "EN" else "RU"
+
+        self._bg = WavesBackground(self)
+        self._bg.setGeometry(self.rect())
+        self._bg.lower()
+
+        shell = QWidget(self)
+        shell.setObjectName("Shell")
+        shell.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setCentralWidget(shell)
+
+        root_layout = QVBoxLayout(shell)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        root_layout.addWidget(self._build_titlebar())
+
+        self.stack = QStackedWidget()
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.sidebar = self._build_sidebar()
+        body.addWidget(self.sidebar)
+
+        self.page_wrap = QWidget()
+        self.page_wrap.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.wrap_layout = QVBoxLayout(self.page_wrap)
+        self.wrap_layout.setContentsMargins(32, 26, 32, 26)
+
+        self.stack.addWidget(self._build_download_page())
+        self.stack.addWidget(self._build_logs_page())
+        self.stack.addWidget(self._build_library_page())
+        self.stack.addWidget(self._build_settings_page())
+
+        self.page_host = TopRevealPageHost(self.stack, self.page_wrap)
+        self.wrap_layout.addWidget(self.page_host)
+
+        body.addWidget(self.page_wrap, 1)
+        root_layout.addLayout(body, 1)
+
+        self._intro = SplashProgressOverlay(self, title="DaunLoader")
+        self._intro.setGeometry(self.rect())
+
+        self.setStyleSheet(QSS)
+        self.lang_switch.set_lang(self._lang, animate=False)
+        self._sync_settings_ui()
+        self._apply_bg_settings()
+        self._retranslate_ui()
+        self._init_tray()
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._on_application_state_changed)
+        self._size_grip = QSizeGrip(self)
+        self._size_grip.setFixedSize(18, 18)
+        self._size_grip.setStyleSheet("background: transparent;")
+        self._size_grip.raise_()
+
+    def _sync_background_activity(self) -> None:
+        """Play moving backgrounds only while DaunLoader is the active, visible app."""
+        app = QApplication.instance()
+        app_active = app is not None and app.applicationState() == Qt.ApplicationActive
+        allowed = app_active and self.isVisible() and not self.isHidden() and not self.isMinimized()
+        if hasattr(self, "_bg"):
+            self._bg.set_playback_allowed(allowed)
+
+    def _on_application_state_changed(self, state) -> None:
+        # applicationStateChanged fires when the user switches to another app.
+        self._sync_background_activity()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._sync_background_activity)
+
+    def _init_tray(self) -> None:
+        self._tray = QSystemTrayIcon(self)
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = QApplication.windowIcon()
+        self._tray.setIcon(icon)
+        self._tray.setToolTip(self._tr("tray_tip"))
+        menu = QMenu(self)
+        self._tray_show_action = menu.addAction(self._tr("tray_show"))
+        self._tray_show_action.triggered.connect(self._restore_from_tray)
+        self._tray_exit_action = menu.addAction(self._tr("tray_exit"))
+        self._tray_exit_action.triggered.connect(self._exit_from_tray)
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(self._on_tray_activated)
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray.show()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._restore_from_tray()
+
+    def _hide_to_tray(self) -> None:
+        self.hide()
+        if hasattr(self, "_tray") and QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray.showMessage(self._tr("tray_tip"), self._tr("tray_show"), QSystemTrayIcon.Information, 1600)
+
+    def _restore_from_tray(self) -> None:
+        # The close-to-tray animation fades the window to opacity 0 before
+        # hiding it. Restore opacity and geometry before showing it again.
+        if self._window_action_anim is not None:
+            try:
+                self._window_action_anim.stop()
+                self._window_action_anim.deleteLater()
+            except RuntimeError:
+                pass
+            self._window_action_anim = None
+
+        was_maximized = self._custom_maximized or self.isMaximized()
+        self.setWindowOpacity(1.0)
+        self.showNormal()
+        if was_maximized:
+            self._custom_maximized = True
+            self._size_grip.hide()
+            self.showMaximized()
+        else:
+            self._custom_maximized = False
+            if self._window_restore_geometry is not None:
+                self.setGeometry(QRect(self._window_restore_geometry))
+            self._size_grip.show()
+        self.setWindowOpacity(1.0)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _exit_from_tray(self) -> None:
+        # A tray icon can keep the process alive after the last window closes.
+        # Stop media/workers and explicitly quit the Qt event loop.
+        self._allow_close = True
+        if self._bg is not None:
+            self._bg.set_playback_allowed(False)
+            self._bg._stop_media()
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.cancel()
+            if not self._worker.wait(2500):
+                # Last-resort shutdown: do not leave a hidden worker process alive.
+                self._worker.terminate()
+                self._worker.wait(500)
+        self._save_settings()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            QTimer.singleShot(0, app.quit)
+
+    def _clear_preview_cache(self) -> None:
+        removed = 0
+        try:
+            self._preview_dir.mkdir(parents=True, exist_ok=True)
+            for item in self._preview_dir.iterdir():
+                if item.is_file():
+                    try:
+                        item.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+        except OSError as exc:
+            QMessageBox.warning(self, "DaunLoader", f"Не удалось очистить кэш: {exc}")
+            return
+        # Remove stale cached paths; keep remote URLs so previews can be fetched again.
+        for meta in self._download_metadata.values():
+            if isinstance(meta, dict):
+                meta["thumbnail_path"] = ""
+        self._save_download_metadata()
+        self.logs_view.appendPlainText(f"Кэш обложек очищен. Удалено файлов: {removed}")
+        QMessageBox.information(self, "DaunLoader", f"Кэш обложек очищен. Удалено файлов: {removed}")
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if hasattr(self, "_bg"):
+            self._bg.set_playback_allowed(not self.isMinimized())
+        if getattr(self, "_window_intro_started", False):
+            return
+
+        self._window_intro_started = True
+        final_geometry = self.geometry()
+        # Начинаем чуть меньше и полностью прозрачным, затем мягко раскрываем окно.
+        start_geometry = QRect(final_geometry)
+        start_geometry.setSize(
+            start_geometry.size() * 0.97
+        )
+        start_geometry.moveCenter(final_geometry.center())
+
+        self.setWindowOpacity(0.0)
+        self.setGeometry(start_geometry)
+
+        self._window_intro = QParallelAnimationGroup(self)
+        opacity = QPropertyAnimation(self, b"windowOpacity", self._window_intro)
+        opacity.setDuration(420)
+        opacity.setStartValue(0.0)
+        opacity.setEndValue(1.0)
+        opacity.setEasingCurve(QEasingCurve.OutCubic)
+
+        geometry = QPropertyAnimation(self, b"geometry", self._window_intro)
+        geometry.setDuration(460)
+        geometry.setStartValue(start_geometry)
+        geometry.setEndValue(final_geometry)
+        geometry.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._window_intro.addAnimation(opacity)
+        self._window_intro.addAnimation(geometry)
+        self._window_intro.finished.connect(self._start_splash)
+        self._window_intro.start()
+
+    def _start_splash(self) -> None:
+        self.setWindowOpacity(1.0)
+        self._intro.setGeometry(self.rect())
+        self._intro.raise_()
+        self._intro.play()
+
+    def _tr(self, key: str) -> str:
+        return I18N.get(self._lang, I18N["RU"]).get(key, key)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if hasattr(self, "_bg"):
+            self._bg.set_playback_allowed(False)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "_size_grip"):
+            self._size_grip.move(self.width() - self._size_grip.width(), self.height() - self._size_grip.height())
+            self._size_grip.setVisible(not self.isMaximized() and not self._custom_maximized)
+            self._size_grip.raise_()
+        self._bg.setGeometry(self.rect())
+        if hasattr(self._bg, "_update_movie_decode_size"):
+            self._bg._update_movie_decode_size()
+        if hasattr(self, "_intro") and self._intro.isVisible():
+            self._intro.setGeometry(self.rect())
+
+    def _switch_page_animated(self, idx: int) -> None:
+        if idx == 2:
+            self._refresh_library()
+        self.page_host.switch_to(idx)
+        if idx == 0:
+            self._apply_mode_opts()
+
+    def _load_settings(self) -> None:
+        # Новое постоянное расположение имеет приоритет; старый файл мигрирует автоматически.
+        candidates = (self._app_data_settings_file, self._settings_file, self._legacy_settings_file)
+        for settings_path in candidates:
+            if settings_path.is_file():
+                try:
+                    data = json.loads(settings_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        self._ui_cfg.update(data)
+                        try:
+                            self._ui_cfg["dimness"] = max(0, min(100, int(self._ui_cfg.get("dimness", 55))))
+                        except (TypeError, ValueError):
+                            self._ui_cfg["dimness"] = 55
+                        self._ui_cfg.pop("blur", None)
+                        default_bg = self._project_dir / "assets" / "default_background.webp"
+                        configured_bg = str(self._ui_cfg.get("bg_image", ""))
+                        # One-time migration: make the supplied image the new default,
+                        # without overwriting a custom background chosen afterwards.
+                        if not self._ui_cfg.get("bg_default_v2", False) or not configured_bg or not Path(configured_bg).is_file():
+                            self._ui_cfg["bg_image"] = str(default_bg)
+                        self._ui_cfg["bg_default_v2"] = True
+                        self._ui_cfg["minimize_to_tray"] = bool(self._ui_cfg.get("minimize_to_tray", True))
+                        return
+                except (OSError, ValueError, TypeError):
+                    continue
+
+    def _save_settings(self) -> None:
+        """Persist settings atomically so slider changes survive restarts."""
+        try:
+            settings_path = self._app_data_settings_file
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = settings_path.with_suffix(settings_path.suffix + ".tmp")
+            tmp_path.write_text(
+                json.dumps(self._ui_cfg, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp_path.replace(settings_path)
+        except Exception as exc:
+            if hasattr(self, "logs_view"):
+                self.logs_view.appendPlainText(f"Не удалось сохранить настройки ({self._app_data_settings_file}): {exc}")
+
+    def _sync_settings_ui(self) -> None:
+        self.dim_slider.setValue(int(self._ui_cfg.get("dimness", 55)))
+        self.dim_val_label.setText(f"{self.dim_slider.value()}%")
+
+    def _apply_bg_settings(self) -> None:
+        self._bg.apply_style(
+            image_path=str(self._ui_cfg.get("bg_image", "")),
+            dimness=int(self._ui_cfg.get("dimness", 55)),
+        )
+
+    def _retranslate_ui(self) -> None:
+        self.nav_bar.set_labels(
+            [self._tr("nav_download"), self._tr("nav_logs"), self._tr("nav_library"), self._tr("nav_settings")]
+        )
+        self.nav_bar.set_icon_mode(not getattr(self, "_sidebar_expanded", True))
+
+
+        self.dl_title.setText(self._tr("dl_title"))
+        self.dl_hint.setText(self._tr("dl_hint"))
+        self.url_input.setPlaceholderText(self._tr("url_placeholder"))
+
+        self.mode_bar.set_labels(
+            [self._tr("mode_av"), self._tr("mode_audio"), self._tr("mode_video")]
+        )
+
+        self.quality_label.setText(self._tr("quality_label"))
+        self.format_label.setText(self._tr("format_label"))
+        self.audio_bitrate_label.setText(self._tr("audio_bitrate_label"))
+        self.audio_codec_label.setText(self._tr("audio_codec_label"))
+
+        cur_q_idx = self.quality_combo.currentIndex()
+        self.quality_combo.blockSignals(True)
+        self.quality_combo.clear()
+        self.quality_combo.addItems(
+            [self._tr("quality_max"), "2160p", "1440p", "1080p", "720p", "480p"]
+        )
+        self.quality_combo.setCurrentIndex(max(0, cur_q_idx))
+        self.quality_combo.blockSignals(False)
+
+        is_running = bool(self._worker and self._worker.isRunning())
+        self.start_btn.setText(self._tr("btn_cancel") if is_running else self._tr("btn_download"))
+
+        if not is_running and self.progress_bar.value() == 0:
+            self.status_label.setText(self._tr("status_ready"))
+
+        self.logs_title.setText(self._tr("logs_title"))
+        self.library_title.setText(self._tr("nav_library"))
+        self.library_empty_label.setText(self._tr("library_empty"))
+        self.settings_title.setText(self._tr("settings_title"))
+        if hasattr(self, "tray_checkbox"):
+            self.tray_title.setText(self._tr("minimize_to_tray"))
+            self.tray_hint.setText(self._tr("tray_hint"))
+            self.clear_cache_btn.setText(self._tr("clear_cache"))
+        self.dir_label.setText(f"{self._tr('dir_prefix')} {self._output_dir}")
+        self.btn_pick_dir.setText(self._tr("btn_pick_dir"))
+        self.theme_title.setText(self._tr("theme_title"))
+
+        self.btn_custom_bg.setText(self._tr("btn_custom_bg"))
+        self.btn_reset_bg.setText(self._tr("btn_reset_bg"))
+        self.dim_lbl.setText(self._tr("dim_label"))
+
+        self._on_url_changed(self.url_input.text())
+
+    def _on_lang_changed(self, code: str) -> None:
+        self._lang = code
+        self._ui_cfg["lang"] = code
+        self._save_settings()
+        self._retranslate_ui()
+
+    def _build_titlebar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("TitleBar")
+        bar.setFixedHeight(44)
+        bar.mousePressEvent = self._on_bar_press  # type: ignore[method-assign]
+        bar.mouseMoveEvent = self._on_bar_move  # type: ignore[method-assign]
+        bar.mouseDoubleClickEvent = self._on_bar_double_click  # type: ignore[method-assign]
+
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 0, 10, 0)
+        layout.setSpacing(8)
+
+        logo = QLabel()
+        logo.setFixedSize(26, 26)
+        logo.setAlignment(Qt.AlignCenter)
+        if self._logo_pm is not None and not self._logo_pm.isNull():
+            logo.setPixmap(
+                self._logo_pm.scaled(24, 24, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            )
+            logo.setStyleSheet("background:transparent; border-radius:6px;")
+        else:
+            logo.setText("DL")
+            logo.setStyleSheet(
+                "background:transparent; border:1px solid rgba(255,255,255,0.32);"
+                "color:#FFFFFF; border-radius:6px; font-weight:800; font-size:11px;"
+            )
+        title = QLabel("DaunLoader")
+        title.setStyleSheet("font-weight:700; font-size:13px; color:#FAFAFA;")
+
+        self.lang_switch = LangSwitch()
+        self.lang_switch.langChanged.connect(self._on_lang_changed)
+
+        btn_min = QPushButton("–")
+        btn_min.setProperty("class", "WinBtn")
+        btn_min.setToolTip("Свернуть")
+        btn_min.clicked.connect(self._animate_minimize)
+
+        btn_max = QPushButton("□")
+        btn_max.setProperty("class", "WinBtn")
+        btn_max.setToolTip("Развернуть / восстановить")
+        btn_max.clicked.connect(self._toggle_max)
+
+        btn_close = QPushButton("×")
+        btn_close.setProperty("class", "WinBtn")
+        btn_close.setObjectName("CloseBtn")
+        btn_close.setToolTip("Закрыть")
+        btn_close.clicked.connect(self._animate_close)
+
+        layout.addWidget(logo)
+        layout.addWidget(title)
+        layout.addStretch()
+        layout.addWidget(self.lang_switch)
+        layout.addWidget(btn_min)
+        layout.addWidget(btn_max)
+        layout.addWidget(btn_close)
+        return bar
+
+    def _style_combo_popup(self, combo: QComboBox) -> None:
+        view = combo.view()
+        view.setStyleSheet("""
+            QListView { background:#17171D; color:#F4F4F5; border:1px solid #555560;
+                        selection-background-color:#393943; selection-color:white; outline:0; }
+            QListView::item { min-height:30px; padding:5px 10px; }
+            QListView::item:hover { background:#292932; }
+            QListView::item:selected { background:#393943; }
+        """)
+        view.setFrameShape(QFrame.NoFrame)
+
+    def _build_sidebar(self) -> QFrame:
+        side = QFrame()
+        side.setObjectName("Sidebar")
+        side.setMinimumWidth(68)
+        side.setMaximumWidth(68)
+        side.setFixedWidth(68)
+        self._sidebar_expanded = False
+
+        layout = QVBoxLayout(side)
+        layout.setContentsMargins(10, 12, 10, 14)
+        layout.setSpacing(8)
+
+        self.sidebar_toggle = QPushButton("☰")
+        self.sidebar_toggle.setObjectName("SecondaryBtn")
+        self.sidebar_toggle.setToolTip("Свернуть / развернуть меню")
+        self.sidebar_toggle.setFixedHeight(38)
+        self.sidebar_toggle.setIcon(QIcon(str(self._project_dir / "assets" / "menu.png")))
+        self.sidebar_toggle.setText("")
+        self.sidebar_toggle.clicked.connect(self._toggle_sidebar)
+        layout.addWidget(self.sidebar_toggle)
+
+        self.nav_bar = LiquidNavBar(count=4)
+        self.nav_bar.set_icon_mode(True)
+        self.nav_bar.indexChanged.connect(self._switch_page_animated)
+        layout.addWidget(self.nav_bar)
+        layout.addStretch()
+        return side
+
+    def _toggle_sidebar(self) -> None:
+        self._sidebar_expanded = not self._sidebar_expanded
+        self.nav_bar.set_icon_mode(not self._sidebar_expanded)
+        start = self.sidebar.width()
+        end = 220 if self._sidebar_expanded else 68
+        self._sidebar_anim = QPropertyAnimation(self.sidebar, b"minimumWidth", self)
+        self._sidebar_anim.setDuration(300)
+        self._sidebar_anim.setStartValue(start)
+        self._sidebar_anim.setEndValue(end)
+        self._sidebar_anim.setEasingCurve(QEasingCurve.InOutCubic)
+        self._sidebar_anim2 = QPropertyAnimation(self.sidebar, b"maximumWidth", self)
+        self._sidebar_anim2.setDuration(300)
+        self._sidebar_anim2.setStartValue(start)
+        self._sidebar_anim2.setEndValue(end)
+        self._sidebar_anim2.setEasingCurve(QEasingCurve.InOutCubic)
+        if not self._sidebar_expanded:
+            self.sidebar_toggle.setIcon(QIcon(str(self._project_dir / "assets" / "menu.png")))
+            self.sidebar_toggle.setText("")
+        else:
+            self.nav_bar.set_labels([
+                self._tr("nav_download"), self._tr("nav_logs"),
+                self._tr("nav_library"), self._tr("nav_settings")
+            ])
+            self.sidebar_toggle.setIcon(QIcon())
+            self.sidebar_toggle.setText("☰")
+        self._sidebar_anim.start()
+        self._sidebar_anim2.start()
+
+    def _build_library_page(self) -> QWidget:
+        page = QWidget()
+        page.setAttribute(Qt.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        self.library_title = QLabel()
+        self.library_title.setObjectName("PageTitle")
+        layout.addWidget(self.library_title)
+
+        self.library_scroll = QScrollArea()
+        self.library_scroll.setWidgetResizable(True)
+        self.library_scroll.setFrameShape(QFrame.NoFrame)
+        self.library_scroll.setStyleSheet("background:transparent;")
+        self.library_content = QWidget()
+        self.library_layout = QVBoxLayout(self.library_content)
+        self.library_layout.setContentsMargins(2, 2, 8, 2)
+        self.library_layout.setSpacing(10)
+        self.library_scroll.setWidget(self.library_content)
+        layout.addWidget(self.library_scroll, 1)
+        self.library_empty_label = QLabel()
+        self.library_empty_label.setObjectName("Muted")
+        self.library_empty_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.library_empty_label)
+        self._refresh_library()
+        return page
+
+    def _load_download_metadata(self) -> None:
+        try:
+            data = json.loads(self._download_meta_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._download_metadata = data
+        except (OSError, ValueError):
+            self._download_metadata = {}
+
+    def _save_download_metadata(self) -> None:
+        try:
+            self._download_meta_file.write_text(
+                json.dumps(self._download_metadata, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _on_download_metadata(self, data: dict) -> None:
+        stem = str(data.get("file_stem") or "")
+        if not stem:
+            return
+        self._download_metadata[stem] = {
+            "title": str(data.get("title") or stem),
+            "thumbnail_url": str(data.get("thumbnail_url") or ""),
+            "thumbnail_path": str(data.get("thumbnail_path") or ""),
+        }
+        self._save_download_metadata()
+
+    def _thumbnail_cache_path(self, url: str) -> Path:
+        key = hashlib.sha256(url.encode("utf-8", errors="ignore")).hexdigest()
+        return self._preview_dir / f"{key}.img"
+
+    def _set_thumbnail_pixmap(self, label: QLabel, data: bytes) -> bool:
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(data):
+            return False
+        scaled = pixmap.scaled(112, 66, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        x = max(0, (scaled.width() - 112) // 2)
+        y = max(0, (scaled.height() - 66) // 2)
+        label.setPixmap(scaled.copy(x, y, 112, 66))
+        label.setText("")
+        return True
+
+    def _request_thumbnail(self, url: str, label: QLabel) -> None:
+        if not url.startswith(("http://", "https://")):
+            return
+        cache_path = self._thumbnail_cache_path(url)
+        try:
+            if cache_path.is_file() and self._set_thumbnail_pixmap(label, cache_path.read_bytes()):
+                return
+        except OSError:
+            pass
+
+        request = QNetworkRequest(QUrl(url))
+        request.setRawHeader(b"User-Agent", b"Mozilla/5.0 DaunLoader/1.0")
+        request.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.NoLessSafeRedirectPolicy)
+        reply = self._thumb_net.get(request)
+        self._thumb_replies[reply] = (label, cache_path)
+        reply.finished.connect(lambda r=reply: self._on_thumbnail_loaded(r))
+
+    def _on_thumbnail_loaded(self, reply) -> None:
+        target = self._thumb_replies.pop(reply, None)
+        if target is not None and reply.error() == 0:
+            label, cache_path = target
+            data = bytes(reply.readAll())
+            if data and self._set_thumbnail_pixmap(label, data):
+                try:
+                    cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    cache_path.write_bytes(data)
+                except OSError:
+                    pass
+        reply.deleteLater()
+
+    def _refresh_library(self) -> None:
+        if not hasattr(self, "library_layout"):
+            return
+        while self.library_layout.count():
+            item = self.library_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+
+        self._library_items = []
+        extensions = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".mp3", ".m4a", ".opus", ".wav", ".flac"}
+        try:
+            files = sorted(
+                (f for f in self._output_dir.iterdir() if f.is_file() and f.suffix.lower() in extensions),
+                key=lambda f: f.stat().st_mtime, reverse=True
+            )
+        except OSError:
+            files = []
+
+        self.library_empty_label.setVisible(not files)
+        for file_path in files:
+            card = QFrame()
+            card.setObjectName("GlassCard")
+            row = QHBoxLayout(card)
+            row.setContentsMargins(12, 10, 12, 10)
+            row.setSpacing(12)
+
+            cover = QLabel()
+            cover.setFixedSize(112, 66)
+            cover.setAlignment(Qt.AlignCenter)
+            cover.setStyleSheet("background:rgba(255,255,255,0.06);border-radius:8px;color:#A1A1AA;")
+            stem = file_path.stem
+            meta = self._download_metadata.get(stem, {})
+            thumbnail_path = str(meta.get("thumbnail_path") or "")
+            thumbnail_url = str(meta.get("thumbnail_url") or "")
+            loaded_from_cache = False
+            if thumbnail_path:
+                try:
+                    cached = Path(thumbnail_path)
+                    if cached.is_file():
+                        loaded_from_cache = self._set_thumbnail_pixmap(cover, cached.read_bytes())
+                except OSError:
+                    loaded_from_cache = False
+            if not loaded_from_cache and thumbnail_url:
+                cover.setText("Загрузка…")
+                self._request_thumbnail(thumbnail_url, cover)
+            elif not loaded_from_cache:
+                cover.setText("♫" if file_path.suffix.lower() in {".mp3", ".m4a", ".opus", ".wav", ".flac"} else "▶")
+            row.addWidget(cover)
+
+            title = QLabel(meta.get("title") or file_path.stem)
+            title.setWordWrap(True)
+            title.setStyleSheet("font-weight:600;color:#F4F4F5;")
+            row.addWidget(title, 1)
+
+            open_btn = QPushButton()
+            open_btn.setIcon(QIcon(str(self._project_dir / "assets" / "folder.png")))
+            open_btn.setIconSize(QSize(19, 19))
+            open_btn.setFixedSize(38, 36)
+            open_btn.setToolTip("Открыть папку с файлом")
+            open_btn.setObjectName("SecondaryBtn")
+            open_btn.clicked.connect(lambda _=False, path=file_path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))))
+            row.addWidget(open_btn)
+
+            delete_btn = QPushButton()
+            delete_btn.setIcon(QIcon(str(self._project_dir / "assets" / "delete.png")))
+            delete_btn.setIconSize(QSize(19, 19))
+            delete_btn.setFixedSize(38, 36)
+            delete_btn.setToolTip("Удалить файл")
+            delete_btn.setObjectName("SecondaryBtn")
+            delete_btn.clicked.connect(lambda _=False, path=file_path: self._delete_library_file(path))
+            row.addWidget(delete_btn)
+            self.library_layout.addWidget(card)
+            self._library_items.append(file_path)
+        self.library_layout.addStretch()
+
+    def _delete_library_file(self, path: Path) -> None:
+        answer = QMessageBox.question(self, "Удаление файла", f"Удалить «{path.name}»?",
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            path.unlink(missing_ok=True)
+            for thumb in self._output_dir.glob(path.stem + ".*"):
+                if thumb.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                    thumb.unlink(missing_ok=True)
+            self._refresh_library()
+        except OSError as exc:
+            QMessageBox.warning(self, "Не удалось удалить", str(exc))
+
+    def _build_download_page(self) -> QWidget:
+        page = QWidget()
+        page.setAttribute(Qt.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+
+        top = QHBoxLayout()
+        self.dl_title = QLabel()
+        self.dl_title.setObjectName("PageTitle")
+        self.source_badge = QLabel()
+        self.source_badge.setObjectName("Badge")
+        top.addWidget(self.dl_title)
+        top.addStretch()
+        top.addWidget(self.source_badge)
+        layout.addLayout(top)
+
+        self.dl_hint = QLabel()
+        self.dl_hint.setObjectName("Muted")
+        layout.addWidget(self.dl_hint)
+
+        glass = QFrame()
+        glass.setObjectName("GlassCard")
+        d_layout = QVBoxLayout(glass)
+        d_layout.setContentsMargins(24, 24, 24, 24)
+        d_layout.setSpacing(14)
+
+        self.url_input = QLineEdit()
+        self.url_input.textChanged.connect(self._on_url_changed)
+        d_layout.addWidget(self.url_input)
+
+        self.mode_bar = LiquidModeBar()
+        self.mode_bar.modeChanged.connect(lambda _m: self._apply_mode_opts())
+        d_layout.addWidget(self.mode_bar)
+
+        # Обёртка удерживает строку настроек внутри карточки.
+        # Переход делаем изменением высоты, а не QGraphicsOpacityEffect:
+        # вложенные opacity-эффекты Qt конфликтовали с эффектом страницы.
+        self.opts_container = QWidget(glass)
+        self.opts_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.opts_container.setMinimumHeight(0)
+        self.opts_container.setMaximumHeight(52)
+        opts_container_layout = QVBoxLayout(self.opts_container)
+        opts_container_layout.setContentsMargins(0, 0, 0, 0)
+        opts_container_layout.setSpacing(0)
+
+        self.opts_stack = QStackedWidget(self.opts_container)
+        self.opts_stack.setFixedHeight(52)
+        self.opts_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.opts_stack.setContentsMargins(0, 0, 0, 0)
+
+        media_page = QWidget()
+        media_page.setFixedHeight(52)
+        media_page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        media_row = QHBoxLayout(media_page)
+        media_row.setContentsMargins(0, 0, 0, 0)
+        media_row.setSpacing(10)
+
+        self.quality_label = QLabel()
+        self.quality_label.setObjectName("Muted")
+        self.quality_combo = QComboBox()
+        self.quality_combo.addItems(["Макс", "2160p", "1440p", "1080p", "720p", "480p"])
+        self.quality_combo.setCurrentIndex(0)
+        self._style_combo_popup(self.quality_combo)
+
+        self.format_label = QLabel()
+        self.format_label.setObjectName("Muted")
+        self.format_combo = QComboBox()
+        self.format_combo.addItems(["H.264 (MP4)", "H.264 (MOV, GPU)", "ProRes (MOV, CPU)", "VFW / Xvid (AVI)"])
+        self._style_combo_popup(self.format_combo)
+        self.format_combo.currentTextChanged.connect(self._on_video_format_selected)
+
+        media_row.addWidget(self.quality_label)
+        media_row.addWidget(self.quality_combo, 1)
+        media_row.addWidget(self.format_label)
+        media_row.addWidget(self.format_combo, 1)
+
+        audio_page = QWidget()
+        audio_page.setFixedHeight(52)
+        audio_page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        audio_row = QHBoxLayout(audio_page)
+        audio_row.setContentsMargins(0, 0, 0, 0)
+        audio_row.setSpacing(10)
+
+        self.audio_bitrate_label = QLabel()
+        self.audio_bitrate_label.setObjectName("Muted")
+        self.bitrate_combo = QComboBox()
+        self.bitrate_combo.addItems(["320k", "256k", "192k", "128k"])
+        self._style_combo_popup(self.bitrate_combo)
+
+        self.audio_codec_label = QLabel()
+        self.audio_codec_label.setObjectName("Muted")
+        self.audio_codec_combo = QComboBox()
+        self.audio_codec_combo.addItems(["mp3", "m4a", "wav"])
+        self._style_combo_popup(self.audio_codec_combo)
+
+        audio_row.addWidget(self.audio_bitrate_label)
+        audio_row.addWidget(self.bitrate_combo, 1)
+        audio_row.addWidget(self.audio_codec_label)
+        audio_row.addWidget(self.audio_codec_combo, 1)
+
+        self.opts_stack.addWidget(media_page)
+        self.opts_stack.addWidget(audio_page)
+
+        opts_container_layout.addWidget(self.opts_stack)
+        # Анимация сворачивания/раскрытия строки: без вложенных QPainter effects.
+        self._opts_fade = QPropertyAnimation(self.opts_container, b"maximumHeight", self)
+        self._opts_fade.setDuration(150)
+        self._opts_fade.setEasingCurve(QEasingCurve.InOutCubic)
+        self._opts_target_index = self.opts_stack.currentIndex()
+        self._opts_fade_phase = "idle"
+        self._opts_fade.finished.connect(self._finish_opts_transition)
+
+        d_layout.addWidget(self.opts_container)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFixedHeight(10)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setMaximumHeight(0)
+        self.progress_bar.setVisible(False)
+        self._progress_anim = QPropertyAnimation(self.progress_bar, b"maximumHeight", self)
+        self._progress_anim.setDuration(280)
+        self._progress_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._progress_value_anim = QPropertyAnimation(self.progress_bar, b"value", self)
+        self._progress_value_anim.setDuration(360)
+        self._progress_value_anim.setEasingCurve(QEasingCurve.OutCubic)
+        d_layout.addWidget(self.progress_bar)
+
+        self.start_btn = QPushButton()
+        self.start_btn.setObjectName("PrimaryBtn")
+        self.start_btn.clicked.connect(self._toggle_download)
+        d_layout.addWidget(self.start_btn)
+
+        layout.addWidget(glass)
+
+        self.status_label = QLabel()
+        self.status_label.setObjectName("Muted")
+        layout.addWidget(self.status_label)
+        layout.addStretch()
+        return page
+
+    def _build_logs_page(self) -> QWidget:
+        page = QWidget()
+        page.setAttribute(Qt.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(page)
+        layout.setSpacing(12)
+        self.logs_title = QLabel()
+        self.logs_title.setObjectName("PageTitle")
+        layout.addWidget(self.logs_title)
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        layout.addWidget(self.log_box, 1)
+        return page
+
+    def _build_settings_page(self) -> QWidget:
+        page = QWidget()
+        page.setAttribute(Qt.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(page)
+        layout.setSpacing(14)
+
+        self.settings_title = QLabel()
+        self.settings_title.setObjectName("PageTitle")
+        layout.addWidget(self.settings_title)
+
+        dir_card = QFrame()
+        dir_card.setObjectName("GlassCard")
+        dir_layout = QHBoxLayout(dir_card)
+        dir_layout.setContentsMargins(18, 14, 18, 14)
+        self.dir_label = QLabel()
+        self.dir_label.setObjectName("Muted")
+        self.btn_pick_dir = QPushButton()
+        self.btn_pick_dir.setObjectName("SecondaryBtn")
+        self.btn_pick_dir.clicked.connect(self._pick_dir)
+        dir_layout.addWidget(self.dir_label, 1)
+        dir_layout.addWidget(self.btn_pick_dir)
+        layout.addWidget(dir_card)
+
+        theme_card = QFrame()
+        theme_card.setObjectName("GlassCard")
+        t_layout = QVBoxLayout(theme_card)
+        t_layout.setContentsMargins(18, 16, 18, 16)
+        t_layout.setSpacing(12)
+
+        self.theme_title = QLabel()
+        self.theme_title.setStyleSheet("font-weight:700; font-size:14px; color:#FAFAFA;")
+        bg_row = QHBoxLayout()
+        bg_row.addWidget(self.theme_title, 1)
+        self.btn_custom_bg = QPushButton()
+        self.btn_custom_bg.setObjectName("SecondaryBtn")
+        self.btn_custom_bg.clicked.connect(self._pick_bg_image)
+        self.btn_reset_bg = QPushButton()
+        self.btn_reset_bg.setObjectName("SecondaryBtn")
+        self.btn_reset_bg.clicked.connect(self._reset_bg_image)
+        bg_row.addWidget(self.btn_custom_bg)
+        bg_row.addWidget(self.btn_reset_bg)
+        t_layout.addLayout(bg_row)
+
+        dim_row = QHBoxLayout()
+        self.dim_lbl = QLabel()
+        self.dim_lbl.setObjectName("Muted")
+        self.dim_lbl.setFixedWidth(105)
+        self.dim_slider = QSlider(Qt.Horizontal)
+        self.dim_slider.setRange(0, 95)
+        self.dim_val_label = QLabel("55%")
+        self.dim_val_label.setObjectName("Muted")
+        self.dim_val_label.setFixedWidth(48)
+        self.dim_slider.valueChanged.connect(self._on_theme_changed)
+        dim_row.addWidget(self.dim_lbl)
+        dim_row.addWidget(self.dim_slider, 1)
+        dim_row.addWidget(self.dim_val_label)
+        t_layout.addLayout(dim_row)
+
+
+        layout.addWidget(theme_card)
+
+        tray_card = QFrame()
+        tray_card.setObjectName("GlassCard")
+        tray_row = QHBoxLayout(tray_card)
+        tray_row.setContentsMargins(18, 13, 18, 13)
+        tray_row.setSpacing(14)
+        tray_text_col = QVBoxLayout()
+        tray_text_col.setSpacing(3)
+        self.tray_title = QLabel()
+        self.tray_title.setStyleSheet("font-weight: 700; font-size: 13px; color: #FAFAFA;")
+        self.tray_hint = QLabel()
+        self.tray_hint.setObjectName("Muted")
+        self.tray_hint.setWordWrap(True)
+        tray_text_col.addWidget(self.tray_title)
+        tray_text_col.addWidget(self.tray_hint)
+        tray_row.addLayout(tray_text_col, 1)
+        self.tray_checkbox = TraySwitch()
+        self.tray_checkbox.setObjectName("TraySwitch")
+        self.tray_checkbox.setToolTip("Включить или выключить сворачивание в трей")
+        self.tray_checkbox.setChecked(bool(self._ui_cfg.get("minimize_to_tray", True)))
+        self.tray_checkbox.toggled.connect(self._on_tray_setting_changed)
+        tray_row.addWidget(self.tray_checkbox, 0, Qt.AlignVCenter)
+        layout.addWidget(tray_card)
+
+        self.clear_cache_btn = QPushButton()
+        self.clear_cache_btn.setObjectName("SecondaryBtn")
+        self.clear_cache_btn.clicked.connect(self._clear_preview_cache)
+        layout.addWidget(self.clear_cache_btn)
+        layout.addStretch()
+        return page
+
+    def _apply_mode_opts(self) -> None:
+        src = detect_source(self.url_input.text())
+        is_sc = src == "SoundCloud"
+        self.mode_bar.set_locked(is_sc)
+        if is_sc and self.mode_bar.current_mode() != "audio":
+            self.mode_bar.set_mode("audio", animate=True)
+
+        mode = self.mode_bar.current_mode()
+        target_idx = 1 if (is_sc or mode == "audio") else 0
+        self._opts_target_index = target_idx
+
+        if self._opts_fade_phase == "idle" and target_idx == self.opts_stack.currentIndex():
+            self.opts_container.setMaximumHeight(52)
+            return
+
+        # Если пользователь быстро переключает режимы, продолжаем с текущей высоты.
+        self._opts_fade.stop()
+        self._opts_fade_phase = "out"
+        self._opts_fade.setStartValue(self.opts_container.maximumHeight())
+        self._opts_fade.setEndValue(0)
+        self._opts_fade.setDuration(210)
+        self._opts_fade.start()
+
+    def _finish_opts_transition(self) -> None:
+        if self._opts_fade_phase == "out":
+            self.opts_stack.setCurrentIndex(self._opts_target_index)
+            self.opts_stack.setFixedHeight(52)
+            self.opts_stack.updateGeometry()
+            self._opts_fade_phase = "in"
+            self._opts_fade.setDuration(270)
+            self._opts_fade.setStartValue(0)
+            self._opts_fade.setEndValue(52)
+            self._opts_fade.start()
+        else:
+            self._opts_fade_phase = "idle"
+            self.opts_container.setMaximumHeight(52)
+
+    def _update_format_options_for_source(self, source: str) -> None:
+        """Hide AVI for TikTok links, where its audio streams are not reliably convertible."""
+        if not hasattr(self, "format_combo"):
+            return
+        avi_label = "VFW / Xvid (AVI)"
+        combo = self.format_combo
+        previous_block_state = combo.blockSignals(True)
+        try:
+            avi_index = combo.findText(avi_label)
+            if source == "TikTok":
+                if avi_index >= 0:
+                    selected_was_avi = combo.currentText() == avi_label
+                    combo.removeItem(avi_index)
+                    if selected_was_avi:
+                        combo.setCurrentIndex(0)
+            elif avi_index < 0:
+                combo.addItem(avi_label)
+        finally:
+            combo.blockSignals(previous_block_state)
+
+    def _on_video_format_selected(self, text: str) -> None:
+        if not text.startswith("ProRes") or self._ui_cfg.get("suppress_prores_warning", False):
+            return
+        dialog = ProResWarningDialog(self._lang, self)
+        if dialog.exec() == QDialog.Accepted and dialog.suppress_checkbox.isChecked():
+            self._ui_cfg["suppress_prores_warning"] = True
+            self._save_settings()
+
+    def _on_url_changed(self, text: str) -> None:
+        if not text.strip():
+            self.source_badge.setText(self._tr("dl_badge_idle"))
+            self.mode_bar.set_locked(False)
+            self._update_format_options_for_source("")
+            self._apply_mode_opts()
+            return
+        src = detect_source(text)
+        self._update_format_options_for_source(src)
+        label = self._tr("source_other") if src == "Другое" else src
+        self.source_badge.setText(label)
+        self._apply_mode_opts()
+
+    def _pick_bg_image(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            self._tr("bg_dialog"),
+            str(self._project_dir),
+            self._tr("bg_filter"),
+        )
+        if chosen:
+            self._ui_cfg["bg_image"] = chosen
+            self._apply_bg_settings()
+            self._save_settings()
+            self._retranslate_ui()
+
+    def _reset_bg_image(self) -> None:
+        self._ui_cfg["bg_image"] = str(self._project_dir / "assets" / "default_background.webp")
+        self._apply_bg_settings()
+        self._save_settings()
+        self._retranslate_ui()
+
+    def _on_tray_setting_changed(self, checked: bool) -> None:
+        self._ui_cfg["minimize_to_tray"] = bool(checked)
+        self._save_settings()
+
+    def _on_theme_changed(self) -> None:
+        self._ui_cfg["dimness"] = self.dim_slider.value()
+        self.dim_val_label.setText(f"{self.dim_slider.value()}%")
+        self._apply_bg_settings()
+        self._save_settings()
+
+    def _on_bar_press(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def _on_bar_move(self, event) -> None:
+        if self._drag_pos is not None and event.buttons() & Qt.LeftButton:
+            if self._custom_maximized:
+                return
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+
+    def _on_bar_double_click(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._toggle_max()
+
+    def _run_window_transition(self, start: QRect, end: QRect, duration: int = 280,
+                               opacity_start: float | None = None,
+                               opacity_end: float | None = None, finished=None,
+                               easing=QEasingCurve.InOutCubic) -> None:
+        if self._window_action_anim is not None:
+            self._window_action_anim.stop()
+            self._window_action_anim.deleteLater()
+        self.setGeometry(start)
+        group = QParallelAnimationGroup(self)
+        geometry = QPropertyAnimation(self, b"geometry", group)
+        geometry.setDuration(duration)
+        geometry.setStartValue(start)
+        geometry.setEndValue(end)
+        geometry.setEasingCurve(easing)
+        group.addAnimation(geometry)
+        if opacity_start is not None and opacity_end is not None:
+            self.setWindowOpacity(opacity_start)
+            opacity = QPropertyAnimation(self, b"windowOpacity", group)
+            opacity.setDuration(duration)
+            opacity.setStartValue(opacity_start)
+            opacity.setEndValue(opacity_end)
+            opacity.setEasingCurve(easing)
+            group.addAnimation(opacity)
+        if finished is not None:
+            group.finished.connect(finished)
+        self._window_action_anim = group
+        group.start()
+
+    @staticmethod
+    def _scaled_window_rect(rect: QRect, factor: float) -> QRect:
+        result = QRect(rect)
+        result.setSize(result.size() * factor)
+        result.moveCenter(rect.center())
+        return result
+
+    def _animate_minimize(self) -> None:
+        if self._closing or self.isMinimized() or (self._window_action_anim and self._window_action_anim.state() == QPropertyAnimation.Running):
+            return
+        current = QRect(self.geometry())
+        self._window_restore_geometry = QRect(current)
+        target = self._scaled_window_rect(current, 0.965)
+        def finish_minimize():
+            self.showMinimized()
+            QTimer.singleShot(0, lambda: self.setWindowOpacity(1.0))
+            if self._window_action_anim:
+                self._window_action_anim.deleteLater()
+                self._window_action_anim = None
+        self._run_window_transition(current, target, 280, 1.0, 0.0, finish_minimize, QEasingCurve.InCubic)
+
+    def _animate_close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        current = QRect(self.geometry())
+        target = self._scaled_window_rect(current, 0.965)
+        def finish_close():
+            self._closing = False
+            # The custom title-bar close button uses this animation path,
+            # so route it through the same tray behavior as a normal window close.
+            if bool(self._ui_cfg.get("minimize_to_tray", True)) and QSystemTrayIcon.isSystemTrayAvailable():
+                self._save_settings()
+                self.hide()
+                if hasattr(self, "_tray"):
+                    self._tray.show()
+                    self._tray.showMessage(
+                        self._tr("tray_tip"),
+                        self._tr("tray_show"),
+                        QSystemTrayIcon.Information,
+                        1600,
+                    )
+                return
+            self._allow_close = True
+            self.close()
+        self._run_window_transition(current, target, 280, 1.0, 0.0, finish_close, QEasingCurve.InCubic)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._save_settings()
+        if not self._allow_close and bool(self._ui_cfg.get("minimize_to_tray", True)) and QSystemTrayIcon.isSystemTrayAvailable():
+            event.ignore()
+            self._hide_to_tray()
+            return
+        if not self._allow_close:
+            event.ignore()
+            self._animate_close()
+            return
+        event.accept()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            if self.isMinimized():
+                self._was_minimized = True
+                self._sync_background_activity()
+                return
+            if self._was_minimized and not self._closing:
+                self._was_minimized = False
+                QTimer.singleShot(0, self._animate_restore_from_minimize)
+        self._sync_background_activity()
+
+    def _animate_restore_from_minimize(self) -> None:
+        if self._closing or self.isMinimized():
+            return
+        target = QRect(self._window_restore_geometry or self.geometry())
+        start = self._scaled_window_rect(target, 0.965)
+        self._run_window_transition(start, target, 300, 0.0, 1.0, easing=QEasingCurve.OutCubic)
+
+    def _toggle_max(self) -> None:
+        if self._window_action_anim is not None and self._window_action_anim.state() == QPropertyAnimation.Running:
+            return
+        if self.isMaximized() or self._custom_maximized:
+            self._custom_maximized = False
+            self.showNormal()
+            if self._window_restore_geometry is not None:
+                self.setGeometry(QRect(self._window_restore_geometry))
+            self._size_grip.show()
+            self._size_grip.raise_()
+        else:
+            self._window_restore_geometry = QRect(self.geometry())
+            self._custom_maximized = True
+            self._size_grip.hide()
+            self.showMaximized()
+
+
+    def _pick_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self, self._tr("dir_dialog"), str(self._output_dir)
+        )
+        if chosen:
+            self._output_dir = Path(chosen)
+            self._ui_cfg["output_dir"] = str(self._output_dir)
+            self.dir_label.setText(f"{self._tr('dir_prefix')} {self._output_dir}")
+            self._save_settings()
+
+    def _toggle_download(self) -> None:
+        if self._worker and self._worker.isRunning():
+            self._worker.cancel()
+            self.start_btn.setEnabled(False)
+            return
+
+        url = self.url_input.text().strip()
+        if not url:
+            self.status_label.setText(self._tr("status_need_url"))
+            return
+
+        mode = self.mode_bar.current_mode()
+        is_audio = mode == "audio" or detect_source(url) == "SoundCloud"
+        quality = (
+            "best"
+            if self.quality_combo.currentIndex() == 0
+            else self.quality_combo.currentText().replace("p", "")
+        )
+        fmt = self.audio_codec_combo.currentText() if is_audio else self.format_combo.currentText()
+        if not is_audio and detect_source(url) == "TikTok" and fmt.startswith("VFW / Xvid"):
+            # Defensive guard in case a stale UI state or restored selection bypasses filtering.
+            fmt = "H.264 (MP4)"
+            safe_index = self.format_combo.findText(fmt)
+            if safe_index >= 0:
+                self.format_combo.setCurrentIndex(safe_index)
+            self.log_box.appendPlainText("TikTok: формат AVI недоступен; выбран H.264 (MP4).")
+        if is_audio:
+            video_codec = "h264"
+        elif fmt.startswith("H.264 (MOV, GPU)") or fmt.startswith("MOV (H.264"):
+            # Backward-compatible internal key; actual encoder is auto-selected (NVENC/AMF).
+            video_codec = "mov_h264"
+        elif fmt.startswith("ProRes"):
+            video_codec = "prores"
+        elif fmt.startswith("VFW / Xvid"):
+            video_codec = "avi"
+        else:
+            video_codec = "h264"
+
+        req = DownloadRequest(
+            url=url,
+            output_dir=self._output_dir,
+            mode="audio" if is_audio else mode,
+            quality=quality,
+            container="mp4" if is_audio else ("mov" if video_codec in ("prores", "mov_h264") else ("avi" if video_codec == "avi" else "mp4")),
+            audio_codec=fmt if is_audio else "mp3",
+            ffmpeg_dir=self._project_dir,
+            video_codec=video_codec,
+            preview_dir=self._preview_dir,
+        )
+
+        self._progress_value_anim.stop()
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        self._progress_anim.stop()
+        self._progress_anim.setStartValue(self.progress_bar.maximumHeight())
+        self._progress_anim.setEndValue(10)
+        self._progress_anim.start()
+        self.start_btn.setText(self._tr("btn_cancel"))
+        self._bg.set_downloading(True)
+
+        self._worker = DownloadWorker(req)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.log_line.connect(self.log_box.appendPlainText)
+        self._worker.finished_ok.connect(self._on_done_ok)
+        self._worker.finished_meta.connect(self._on_download_metadata)
+        self._worker.finished_err.connect(self._on_done_err)
+        self._worker.start()
+
+    def _on_progress(self, pct: float, status: str) -> None:
+        target = max(0, min(100, int(round(pct))))
+        self._progress_value_anim.stop()
+        self._progress_value_anim.setStartValue(self.progress_bar.value())
+        self._progress_value_anim.setEndValue(target)
+        self._progress_value_anim.start()
+        self.status_label.setText(status)
+
+    def _finish_ui(self) -> None:
+        self._bg.set_downloading(False)
+        self.start_btn.setEnabled(True)
+        self.start_btn.setText(self._tr("btn_download"))
+
+    def _on_done_ok(self, msg: str) -> None:
+        self._finish_ui()
+        self.status_label.setText(msg)
+        self.log_box.appendPlainText(msg)
+        self._refresh_library()
+
+    def _on_done_err(self, err: str) -> None:
+        self._finish_ui()
+        self.status_label.setText(self._tr("status_error"))
+        self.log_box.appendPlainText(f"{self._tr('status_error')}: {err}")
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    win = DaunLoaderWindow()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

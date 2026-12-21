@@ -1,0 +1,14 @@
+DAUNLOADER — НАСТРОЙКА YOUTUBE ДЛЯ EXE
+
+В сборку DaunLoader уже включены yt-dlp и совместимые EJS-скрипты.
+Для полной поддержки YouTube дополнительно нужен JavaScript runtime Deno.
+
+1. Откройте install_youtube_support.bat рядом с DaunLoader.exe.
+2. Дождитесь сообщения об успешной установке Deno.
+3. Перезапустите DaunLoader.
+
+Deno устанавливается для текущего пользователя в:
+%LOCALAPPDATA%\DaunLoader\tools\bin\deno.exe
+
+Python для запуска готового EXE не требуется. Доступ в интернет нужен
+для первоначальной установки Deno и загрузки медиа.

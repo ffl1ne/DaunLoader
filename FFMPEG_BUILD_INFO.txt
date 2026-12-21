@@ -1,0 +1,7 @@
+FFmpeg / FFprobe bundled in DaunLoader v12
+
+Version: 2026-12-17-git-56e11dfd4e-essentials_build-www.gyan.dev
+Source revision: https://github.com/FFmpeg/FFmpeg/commit/56e11dfd4e
+Build information: https://www.gyan.dev/ffmpeg/builds/
+
+The reported build configuration contains --enable-gpl and --enable-version3 and does not contain --enable-nonfree. This FFmpeg build is under GPLv3 terms. See licenses/GPL-3.0.txt and THIRD_PARTY_NOTICES.md.
