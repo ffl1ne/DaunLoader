@@ -1,6 +1,11 @@
 # DaunLoader
 
 DaunLoader — Windows desktop application for downloading video and audio from supported media platforms, with format conversion and customizable animated backgrounds.
+## Preview
+
+<p align="center">
+  <img src="assets/image.png" width="850" alt="DaunLoader application preview">
+</p>
 
 ## Portable version
 
