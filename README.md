@@ -5,6 +5,7 @@ DaunLoader — Windows desktop application for downloading video and audio from 
 
 <p align="center">
   <img src="assets/image.png" width="850" alt="DaunLoader application preview">
+  <img src="assets/image2.png" width="850" alt="second DaunLoader application preview">
 </p>
 
 ## Portable version
