@@ -4,8 +4,8 @@ DaunLoader — Windows desktop application for downloading video and audio from 
 ## Preview
 
 <p align="center">
-  <img src="assets/image.png" width="400" alt="DaunLoader application preview">
-  <img src="assets/image2.png" width="400" alt="second DaunLoader application preview">
+  <img src="assets/newimage.png" width="400" alt="DaunLoader application preview">
+  <img src="assets/newimage2.png" width="400" alt="second DaunLoader application preview">
 </p>
 
 ## Portable version
@@ -13,7 +13,6 @@ DaunLoader — Windows desktop application for downloading video and audio from 
 1. Download `DaunLoader_portable.zip` from the GitHub Release.
 2. Extract the **entire** archive to a folder.
 3. Run `DaunLoader.exe`.
-4. For YouTube support, run `install_youtube_support.bat` once and restart the app. This installs Deno for the current Windows user; an internet connection is required.
 
 Do not move `DaunLoader.exe` away from the `_internal` folder. The application is distributed in PyInstaller one-folder mode.
 
@@ -68,8 +67,7 @@ DaunLoader — приложение для Windows для скачивания �
 
 1. Скачайте `DaunLoader_portable.zip` из GitHub Releases.
 2. Распакуйте весь архив в отдельную папку.
-3. Запустите `DaunLoader.exe` из этой папки. Не отделяйте EXE от `_internal`.
-4. Для поддержки YouTube один раз запустите `install_youtube_support.bat`, дождитесь завершения установки Deno и перезапустите приложение.
+3. Запустите `DaunLoader.exe` из этой папки. Не отделяйте EXE от `_internal`
 
 ### Сборка из исходников
 
