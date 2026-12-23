@@ -6,6 +6,8 @@ import hashlib
 import tempfile
 import time
 import os
+import subprocess
+import urllib.request
 from pathlib import Path
 import sys
 
@@ -25,6 +27,8 @@ from PySide6.QtCore import (
     QSize,
     QRectF,
     Qt,
+    QThread,
+    QTime,
     QTimer,
     QUrl,
     QStandardPaths,
@@ -42,7 +46,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from PySide6.QtGui import QMovie, QImage
 from PySide6.QtWidgets import (
     QApplication,
@@ -57,6 +60,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QPlainTextEdit,
     QProgressBar,
@@ -65,6 +70,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QStackedWidget,
     QSizePolicy,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
     QMessageBox,
@@ -74,7 +80,7 @@ from PySide6.QtWidgets import (
 
 )
 
-from downloader import DownloadRequest, DownloadWorker, detect_source
+from downloader import DownloadRequest, DownloadWorker, MetadataWorker, _find_deno, detect_source
 
 
 I18N = {
@@ -100,7 +106,22 @@ I18N = {
         "audio_codec_label": "Аудиокодек:",
         "audio_bitrate_label": "Битрейт:",
         "btn_download": "Скачать",
+        "btn_add_queue": "В очередь",
+        "btn_paste": "Вставить",
         "btn_cancel": "Отменить",
+        "playlist_toggle": "Скачать плейлист / канал",
+        "clip_toggle": "Скачать фрагмент:",
+        "clip_start_placeholder": "Начало (00:00)",
+        "clip_end_placeholder": "Конец (01:30)",
+        "preview_loading": "Получение информации о ролике…",
+        "preview_playlist": "Плейлист / канал",
+        "preview_items": "шт.",
+        "preview_formats": "Доступно:",
+        "queue_title": "Очередь загрузок",
+        "queue_empty": "Очередь пуста",
+        "queue_remove": "Убрать выбранное",
+        "queue_clear": "Очистить",
+        "queue_added": "Добавлено в очередь:",
         "status_ready": "Готов к работе",
         "status_need_url": "Вставь ссылку.",
         "status_error": "Ошибка",
@@ -122,8 +143,20 @@ I18N = {
         "minimize_to_tray": "Сворачивать в трей при закрытии",
         "tray_hint": "При закрытии окно будет скрыто в системный трей.",
         "clear_cache": "Очистить кэш обложек",
+        "check_updates": "Проверить обновления yt-dlp",
+        "checking_updates": "Проверка обновлений…",
         "cache_cleared": "Кэш обложек очищен.",
         "source_other": "Другое",
+        "library_search_placeholder": "Поиск по названию или папке...",
+        "library_filter_all": "Все",
+        "library_filter_video": "Видео",
+        "library_filter_audio": "Аудио",
+        "library_select_all": "Выбрать все",
+        "library_delete_selected": "Удалить выбранные",
+        "cookies_title": "Cookies из браузера",
+        "cookies_hint": "Помогает скачивать приватные и возрастные видео. Закрыть браузер не обязательно, но Chrome/Edge могут блокировать файл cookies.",
+        "cookies_none": "Не использовать",
+        "tray_done_title": "DaunLoader — загрузка завершена",
     },
     "EN": {
         "nav_download": "Download",
@@ -147,7 +180,22 @@ I18N = {
         "audio_codec_label": "Codec:",
         "audio_bitrate_label": "Bitrate:",
         "btn_download": "Download",
+        "btn_add_queue": "Add to Queue",
+        "btn_paste": "Paste",
         "btn_cancel": "Cancel",
+        "playlist_toggle": "Download playlist / channel",
+        "clip_toggle": "Download clip:",
+        "clip_start_placeholder": "Start (00:00)",
+        "clip_end_placeholder": "End (01:30)",
+        "preview_loading": "Fetching video info…",
+        "preview_playlist": "Playlist / Channel",
+        "preview_items": "items",
+        "preview_formats": "Available:",
+        "queue_title": "Download Queue",
+        "queue_empty": "Queue is empty",
+        "queue_remove": "Remove selected",
+        "queue_clear": "Clear",
+        "queue_added": "Added to queue:",
         "status_ready": "Ready",
         "status_need_url": "Paste a link first.",
         "status_error": "Error",
@@ -169,8 +217,20 @@ I18N = {
         "minimize_to_tray": "Hide to tray when closing",
         "tray_hint": "When you close the window, it will stay in the system tray.",
         "clear_cache": "Clear preview cache",
+        "check_updates": "Check yt-dlp updates",
+        "checking_updates": "Checking updates…",
         "cache_cleared": "Preview cache cleared.",
         "source_other": "Other",
+        "library_search_placeholder": "Search by title or folder...",
+        "library_filter_all": "All",
+        "library_filter_video": "Video",
+        "library_filter_audio": "Audio",
+        "library_select_all": "Select all",
+        "library_delete_selected": "Delete selected",
+        "cookies_title": "Browser cookies",
+        "cookies_hint": "Helps download private and age-restricted videos.",
+        "cookies_none": "Disabled",
+        "tray_done_title": "DaunLoader — download complete",
     },
 }
 
@@ -252,12 +312,20 @@ QLineEdit:focus, QComboBox:focus {
 QComboBox { padding-right: 30px; }
 QComboBox::drop-down { border: 0; width: 28px; }
 QComboBox QAbstractItemView {
-    background: #17171D; color: #F4F4F5;
-    selection-background-color: #393943; selection-color: #FFFFFF;
-    border: 1px solid #555560; outline: 0;
-    padding: 5px;
+    background-color: #17171D;
+    color: #F4F4F5;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 8px;
+    outline: 0;
+    padding: 4px;
+    selection-background-color: #393943;
+    selection-color: #FFFFFF;
 }
-QComboBox QAbstractItemView::item { min-height: 30px; padding: 5px 10px; }
+QComboBox QAbstractItemView::item {
+    min-height: 28px;
+    padding: 4px 10px;
+    border-radius: 6px;
+}
 QPushButton#PrimaryBtn {
     background-color: rgba(255, 255, 255, 0.08);
     color: #FFFFFF;
@@ -431,6 +499,10 @@ class LiquidNavBar(QWidget):
             for name in ("download", "logs", "library", "settings")
         ]
         self._icons = [QPixmap(str(path)) for path in self._icon_paths]
+        self._icons_scaled = [
+            pm.scaled(23, 23, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not pm.isNull() else QPixmap()
+            for pm in self._icons
+        ]
 
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(int(count * self._item_h + max(0, count - 1) * self._gap))
@@ -500,8 +572,8 @@ class LiquidNavBar(QWidget):
         for i, text in enumerate(self._labels):
             active = abs(self._slider_pos - i) < 0.45
             if self._icon_mode:
-                if i < len(self._icons) and not self._icons[i].isNull():
-                    pm = self._icons[i].scaled(23, 23, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                if i < len(self._icons_scaled) and not self._icons_scaled[i].isNull():
+                    pm = self._icons_scaled[i]
                     p.setOpacity(1.0 if active else 0.72)
                     p.drawPixmap(int((w - pm.width()) / 2), int(i * step + (self._item_h - pm.height()) / 2), pm)
                     p.setOpacity(1.0)
@@ -633,11 +705,15 @@ class WavesBackground(QWidget):
         self._source_video_fps = 0.0
         self._last_video_source_time = None
         self._playback_allowed = True
+        self._downloading = False
 
     def set_downloading(self, active: bool) -> None:
-        # Download activity is shown only by the dedicated progress bar.
-        # Keep the background static while a download is in progress.
-        return
+        # Pause animated backgrounds while downloading/encoding so CPU/GPU
+        # resources go to yt-dlp and FFmpeg instead of background rendering.
+        active = bool(active)
+        if self._downloading != active:
+            self._downloading = active
+            self._sync_playback()
 
     def _stop_media(self) -> None:
         if self._movie is not None:
@@ -664,19 +740,25 @@ class WavesBackground(QWidget):
         self._last_video_source_time = None
 
     def _sync_playback(self) -> None:
+        should_play = self._playback_allowed and not self._downloading
         if self._movie is not None:
-            if self._playback_allowed:
+            if should_play:
                 if self._movie.state() == QMovie.MovieState.NotRunning:
                     self._movie.start()
                 else:
                     self._movie.setPaused(False)
             else:
                 self._movie.setPaused(True)
+                if not self._playback_allowed:
+                    self._movie_scaled_cache = None
         if self._player is not None:
-            if self._playback_allowed:
+            if should_play:
                 self._player.play()
             else:
                 self._player.pause()
+                if not self._playback_allowed:
+                    # Free the full-screen frame copy while hidden/inactive.
+                    self._video_frame = None
 
     def set_playback_allowed(self, allowed: bool) -> None:
         self._playback_allowed = bool(allowed)
@@ -748,6 +830,8 @@ class WavesBackground(QWidget):
                 self._movie.finished.connect(self._restart_movie)
                 self._sync_playback()
             elif path and path.is_file() and suffix in {".mp4", ".m4v", ".mov", ".avi", ".mkv"}:
+                from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+
                 self._player = QMediaPlayer(self)
                 self._audio = QAudioOutput(self)
                 self._audio.setMuted(True)
@@ -767,7 +851,7 @@ class WavesBackground(QWidget):
         self.update()
 
     def _on_video_frame(self, frame) -> None:
-        if not self._playback_allowed or not frame.isValid():
+        if not self._playback_allowed or self._downloading or not frame.isValid():
             return
         now = time.monotonic()
         # QVideoFrame timestamps are in microseconds. Detect the source cadence
@@ -791,15 +875,23 @@ class WavesBackground(QWidget):
         image = frame.toImage()
         if image.isNull():
             return
-        # Scale the QImage before creating a QPixmap to keep the GUI-side copy
-        # small and avoid retaining full-resolution decoded frames.
+        # Crop to the target aspect ratio before scaling so we avoid allocating
+        # an oversized intermediate buffer and copying it a second time.
         target_w, target_h = max(1, self.width()), max(1, self.height())
-        scaled = image.scaled(
-            target_w, target_h, Qt.KeepAspectRatioByExpanding, Qt.FastTransformation
-        )
-        x = max(0, (scaled.width() - target_w) // 2)
-        y = max(0, (scaled.height() - target_h) // 2)
-        self._video_frame = QPixmap.fromImage(scaled.copy(x, y, target_w, target_h))
+        src_w, src_h = image.width(), image.height()
+        if src_w > 0 and src_h > 0:
+            target_aspect = target_w / target_h
+            src_aspect = src_w / src_h
+            if src_aspect > target_aspect:
+                crop_w = max(1, int(round(src_h * target_aspect)))
+                crop_x = max(0, (src_w - crop_w) // 2)
+                image = image.copy(crop_x, 0, crop_w, src_h)
+            elif src_aspect < target_aspect:
+                crop_h = max(1, int(round(src_w / target_aspect)))
+                crop_y = max(0, (src_h - crop_h) // 2)
+                image = image.copy(0, crop_y, src_w, crop_h)
+        scaled = image.scaled(target_w, target_h, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        self._video_frame = QPixmap.fromImage(scaled)
         self.update()
 
     def _build_waves_pixmap(self, w: int, h: int) -> QPixmap:
@@ -863,14 +955,14 @@ class SplashProgressOverlay(QWidget):
 
         # Курсор плавно проходит по строке и открывает текст за собой.
         self._cursor_anim = QPropertyAnimation(self, b"cursorProgress", self)
-        self._cursor_anim.setDuration(1450)
+        self._cursor_anim.setDuration(650)
         self._cursor_anim.setStartValue(0.0)
         self._cursor_anim.setEndValue(1.0)
         self._cursor_anim.setEasingCurve(QEasingCurve.InOutCubic)
         self._cursor_anim.finished.connect(self._after_reveal)
 
         self._fade_anim = QPropertyAnimation(self, b"bgAlpha", self)
-        self._fade_anim.setDuration(420)
+        self._fade_anim.setDuration(220)
         self._fade_anim.setStartValue(1.0)
         self._fade_anim.setEndValue(0.0)
         self._fade_anim.setEasingCurve(QEasingCurve.InOutCubic)
@@ -907,7 +999,7 @@ class SplashProgressOverlay(QWidget):
 
     def _after_reveal(self) -> None:
         # Дать названию немного постоять, затем убрать заставку.
-        QTimer.singleShot(650, self._fade_anim.start)
+        QTimer.singleShot(200, self._fade_anim.start)
 
     def _done(self) -> None:
         self.hide()
@@ -1302,16 +1394,77 @@ class ProResWarningDialog(QDialog):
         self._animate_dialog_close(QDialog.Rejected)
 
 
+class YtDlpUpdateWorker(QThread):
+    """Check the latest yt-dlp release on PyPI against the bundled version."""
+    result = Signal(str, str, str)  # current_ver, latest_ver, error
+
+    def run(self) -> None:
+        current = ""
+        try:
+            import yt_dlp
+            current = str(getattr(getattr(yt_dlp, "version", None), "__version__", "") or "")
+        except Exception:
+            current = ""
+        try:
+            req = urllib.request.Request(
+                "https://pypi.org/pypi/yt-dlp/json",
+                headers={"User-Agent": "DaunLoader/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            latest = str(data.get("info", {}).get("version") or "")
+            self.result.emit(current, latest, "")
+        except Exception as exc:
+            self.result.emit(current, "", str(exc))
+
+
+class SetupScriptWatcher(QThread):
+    """Run install_youtube_support.bat in a visible cmd window and notify when closed."""
+    finished_setup = Signal(int)
+
+    def __init__(self, script_path: Path) -> None:
+        super().__init__()
+        self.script_path = script_path
+
+    def run(self) -> None:
+        try:
+            # Launch in a visible console so the user can see installation progress.
+            proc = subprocess.Popen(
+                ["cmd.exe", "/c", str(self.script_path)],
+                cwd=str(self.script_path.parent),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            )
+            code = proc.wait()
+            self.finished_setup.emit(int(code))
+        except Exception:
+            self.finished_setup.emit(-1)
+
+
 class DaunLoaderWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.setWindowTitle("DaunLoader")
+        self.setAcceptDrops(True)
         self.resize(980, 620)
         self.setMinimumSize(820, 540)
 
         self._drag_pos: QPoint | None = None
         self._worker: DownloadWorker | None = None
+        self._meta_worker: MetadataWorker | None = None
+        self._last_preview_url = ""
+        self._last_preview_heights: list[int] = []
+        self._download_queue: list[tuple[DownloadRequest, str]] = []
+        self._queue_cancelled_current = False
+        self._queue_completed_count = 0
+        self._library_search_timer = QTimer(self)
+        self._library_search_timer.setSingleShot(True)
+        self._library_search_timer.setInterval(180)
+        self._library_search_timer.timeout.connect(self._refresh_library)
+        self._meta_fetch_timer = QTimer(self)
+        self._meta_fetch_timer.setSingleShot(True)
+        self._meta_fetch_timer.setInterval(650)
+        self._meta_fetch_timer.timeout.connect(self._start_metadata_fetch)
         self._closing = False
         self._allow_close = False
         self._window_action_anim: QPropertyAnimation | None = None
@@ -1320,6 +1473,11 @@ class DaunLoaderWindow(QMainWindow):
         self._custom_maximized = False
         self._thumb_net = QNetworkAccessManager(self)
         self._thumb_replies: dict = {}
+        self._thumb_pixmap_cache: dict[str, QPixmap] = {}
+        self._save_settings_timer = QTimer(self)
+        self._save_settings_timer.setSingleShot(True)
+        self._save_settings_timer.setInterval(400)
+        self._save_settings_timer.timeout.connect(self._save_settings)
         # Кэш обложек хранится отдельно от папки загрузок и не попадает в библиотеку медиа.
         self._preview_dir = Path(tempfile.gettempdir()) / "DaunLoader_Previews"
         self._preview_dir.mkdir(parents=True, exist_ok=True)
@@ -1359,6 +1517,7 @@ class DaunLoaderWindow(QMainWindow):
             "lang": "RU",
             "minimize_to_tray": True,
             "suppress_prores_warning": False,
+            "cookies_browser": "",
         }
         self._load_settings()
         self._output_dir = Path(self._ui_cfg["output_dir"])
@@ -1373,8 +1532,8 @@ class DaunLoaderWindow(QMainWindow):
             self._output_dir = fallback_downloads
             self._ui_cfg["output_dir"] = str(fallback_downloads)
             self._save_settings()
-            if hasattr(self, "logs_view"):
-                self.logs_view.appendPlainText(f"Папка загрузок недоступна, использую {fallback_downloads}: {exc}")
+            if hasattr(self, "log_box"):
+                self.log_box.appendPlainText(f"Папка загрузок недоступна, использую {fallback_downloads}: {exc}")
         self._lang = "EN" if str(self._ui_cfg.get("lang", "RU")).upper() == "EN" else "RU"
 
         self._bg = WavesBackground(self)
@@ -1416,7 +1575,11 @@ class DaunLoaderWindow(QMainWindow):
         body.addWidget(self.page_wrap, 1)
         root_layout.addLayout(body, 1)
 
+        self._start_btn_intro_done = False
+        self._update_worker: YtDlpUpdateWorker | None = None
+        self._setup_watcher: SetupScriptWatcher | None = None
         self._intro = SplashProgressOverlay(self, title="DaunLoader")
+        self._intro.finished.connect(self._on_splash_finished)
         self._intro.setGeometry(self.rect())
 
         self.setStyleSheet(QSS)
@@ -1432,6 +1595,8 @@ class DaunLoaderWindow(QMainWindow):
         self._size_grip.setFixedSize(18, 18)
         self._size_grip.setStyleSheet("background: transparent;")
         self._size_grip.raise_()
+        # Auto-fill a supported link from the clipboard on launch if present.
+        QTimer.singleShot(250, self._try_autofill_clipboard)
 
     def _sync_background_activity(self) -> None:
         """Play moving backgrounds only while DaunLoader is the active, visible app."""
@@ -1444,10 +1609,6 @@ class DaunLoaderWindow(QMainWindow):
     def _on_application_state_changed(self, state) -> None:
         # applicationStateChanged fires when the user switches to another app.
         self._sync_background_activity()
-
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        QTimer.singleShot(0, self._sync_background_activity)
 
     def _init_tray(self) -> None:
         self._tray = QSystemTrayIcon(self)
@@ -1516,6 +1677,9 @@ class DaunLoaderWindow(QMainWindow):
                 # Last-resort shutdown: do not leave a hidden worker process alive.
                 self._worker.terminate()
                 self._worker.wait(500)
+        if self._meta_worker is not None and self._meta_worker.isRunning():
+            self._meta_worker.cancel()
+            self._meta_worker.wait(1000)
         self._save_settings()
         self.close()
         app = QApplication.instance()
@@ -1537,17 +1701,18 @@ class DaunLoaderWindow(QMainWindow):
             QMessageBox.warning(self, "DaunLoader", f"Не удалось очистить кэш: {exc}")
             return
         # Remove stale cached paths; keep remote URLs so previews can be fetched again.
+        self._thumb_pixmap_cache.clear()
         for meta in self._download_metadata.values():
             if isinstance(meta, dict):
                 meta["thumbnail_path"] = ""
         self._save_download_metadata()
-        self.logs_view.appendPlainText(f"Кэш обложек очищен. Удалено файлов: {removed}")
+        if hasattr(self, "log_box"):
+            self.log_box.appendPlainText(f"Кэш обложек очищен. Удалено файлов: {removed}")
         QMessageBox.information(self, "DaunLoader", f"Кэш обложек очищен. Удалено файлов: {removed}")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        if hasattr(self, "_bg"):
-            self._bg.set_playback_allowed(not self.isMinimized())
+        QTimer.singleShot(0, self._sync_background_activity)
         if getattr(self, "_window_intro_started", False):
             return
 
@@ -1565,13 +1730,13 @@ class DaunLoaderWindow(QMainWindow):
 
         self._window_intro = QParallelAnimationGroup(self)
         opacity = QPropertyAnimation(self, b"windowOpacity", self._window_intro)
-        opacity.setDuration(420)
+        opacity.setDuration(220)
         opacity.setStartValue(0.0)
         opacity.setEndValue(1.0)
         opacity.setEasingCurve(QEasingCurve.OutCubic)
 
         geometry = QPropertyAnimation(self, b"geometry", self._window_intro)
-        geometry.setDuration(460)
+        geometry.setDuration(240)
         geometry.setStartValue(start_geometry)
         geometry.setEndValue(final_geometry)
         geometry.setEasingCurve(QEasingCurve.OutCubic)
@@ -1586,6 +1751,76 @@ class DaunLoaderWindow(QMainWindow):
         self._intro.setGeometry(self.rect())
         self._intro.raise_()
         self._intro.play()
+
+    def _find_youtube_setup_script(self) -> Path | None:
+        candidates = [
+            Path(sys.executable).resolve().parent / "install_youtube_support.bat",
+            self._project_dir / "install_youtube_support.bat",
+            Path(__file__).resolve().parent / "install_youtube_support.bat",
+        ]
+        for path in candidates:
+            if path.is_file():
+                return path
+        return None
+
+    def _on_splash_finished(self) -> None:
+        if _find_deno(self._project_dir) is not None:
+            return
+        script = self._find_youtube_setup_script()
+        if script is None:
+            return
+        is_en = self._lang == "EN"
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Warning)
+        msg.setWindowTitle("YouTube support required" if is_en else "Нужна поддержка YouTube")
+        msg.setText(
+            "Deno runtime was not found. To download YouTube videos properly, "
+            "please run install_youtube_support.bat now."
+            if is_en else
+            "Компонент Deno не найден. Для корректного скачивания видео с YouTube "
+            "необходимо запустить install_youtube_support.bat."
+        )
+        run_btn = msg.addButton(
+            "Run installer" if is_en else "Запустить установку",
+            QMessageBox.AcceptRole,
+        )
+        exit_btn = msg.addButton(
+            "Exit" if is_en else "Закрыть программу",
+            QMessageBox.RejectRole,
+        )
+        msg.setDefaultButton(run_btn)
+        msg.exec()
+        if msg.clickedButton() == run_btn:
+            self._setup_watcher = SetupScriptWatcher(script)
+            self._setup_watcher.finished_setup.connect(self._on_setup_script_finished)
+            self._setup_watcher.start()
+        elif msg.clickedButton() == exit_btn:
+            self._exit_from_tray()
+
+    def _on_setup_script_finished(self, _code: int) -> None:
+        is_en = self._lang == "EN"
+        answer = QMessageBox.question(
+            self,
+            "Restart required" if is_en else "Требуется перезапуск",
+            "YouTube support installer has closed. Restart DaunLoader now to apply changes?"
+            if is_en else
+            "Окно установки завершено. Перезапустить DaunLoader сейчас, чтобы изменения вступили в силу?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if answer == QMessageBox.Yes:
+            self._restart_app()
+
+    def _restart_app(self) -> None:
+        self._save_settings()
+        try:
+            if getattr(sys, "frozen", False):
+                subprocess.Popen([sys.executable, *sys.argv[1:]], cwd=str(Path(sys.executable).resolve().parent))
+            else:
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+        except OSError:
+            pass
+        self._exit_from_tray()
 
     def _tr(self, key: str) -> str:
         return I18N.get(self._lang, I18N["RU"]).get(key, key)
@@ -1652,8 +1887,8 @@ class DaunLoaderWindow(QMainWindow):
             )
             tmp_path.replace(settings_path)
         except Exception as exc:
-            if hasattr(self, "logs_view"):
-                self.logs_view.appendPlainText(f"Не удалось сохранить настройки ({self._app_data_settings_file}): {exc}")
+            if hasattr(self, "log_box"):
+                self.log_box.appendPlainText(f"Не удалось сохранить настройки ({self._app_data_settings_file}): {exc}")
 
     def _sync_settings_ui(self) -> None:
         self.dim_slider.setValue(int(self._ui_cfg.get("dimness", 55)))
@@ -1685,29 +1920,58 @@ class DaunLoaderWindow(QMainWindow):
         self.audio_bitrate_label.setText(self._tr("audio_bitrate_label"))
         self.audio_codec_label.setText(self._tr("audio_codec_label"))
 
-        cur_q_idx = self.quality_combo.currentIndex()
-        self.quality_combo.blockSignals(True)
-        self.quality_combo.clear()
-        self.quality_combo.addItems(
-            [self._tr("quality_max"), "2160p", "1440p", "1080p", "720p", "480p"]
-        )
-        self.quality_combo.setCurrentIndex(max(0, cur_q_idx))
-        self.quality_combo.blockSignals(False)
+        self._apply_quality_items(self._last_preview_heights)
 
         is_running = bool(self._worker and self._worker.isRunning())
         self.start_btn.setText(self._tr("btn_cancel") if is_running else self._tr("btn_download"))
+        if hasattr(self, "add_queue_btn"):
+            self.add_queue_btn.setText(self._tr("btn_add_queue"))
+        if hasattr(self, "playlist_checkbox"):
+            self.playlist_checkbox.setText(self._tr("playlist_toggle"))
+        if hasattr(self, "paste_btn"):
+            self.paste_btn.setText(self._tr("btn_paste"))
+        if hasattr(self, "clip_checkbox"):
+            self.clip_checkbox.setText(self._tr("clip_toggle"))
+        if hasattr(self, "check_updates_btn"):
+            self.check_updates_btn.setText(self._tr("check_updates"))
 
         if not is_running and self.progress_bar.value() == 0:
             self.status_label.setText(self._tr("status_ready"))
 
         self.logs_title.setText(self._tr("logs_title"))
+        if hasattr(self, "queue_title"):
+            self.queue_title.setText(self._tr("queue_title"))
+            self.queue_remove_btn.setText(self._tr("queue_remove"))
+            self.queue_clear_btn.setText(self._tr("queue_clear"))
+            self._refresh_queue_view()
         self.library_title.setText(self._tr("nav_library"))
         self.library_empty_label.setText(self._tr("library_empty"))
+        if hasattr(self, "library_search"):
+            self.library_search.setPlaceholderText(self._tr("library_search_placeholder"))
+            cur_f = self.library_filter_combo.currentIndex()
+            self.library_filter_combo.blockSignals(True)
+            self.library_filter_combo.clear()
+            self.library_filter_combo.addItems([
+                self._tr("library_filter_all"),
+                self._tr("library_filter_video"),
+                self._tr("library_filter_audio"),
+            ])
+            self.library_filter_combo.setCurrentIndex(max(0, cur_f))
+            self.library_filter_combo.blockSignals(False)
+        if hasattr(self, "library_select_all_cb"):
+            self.library_select_all_cb.setText(self._tr("library_select_all"))
+            self._update_library_selection_ui()
         self.settings_title.setText(self._tr("settings_title"))
         if hasattr(self, "tray_checkbox"):
             self.tray_title.setText(self._tr("minimize_to_tray"))
             self.tray_hint.setText(self._tr("tray_hint"))
             self.clear_cache_btn.setText(self._tr("clear_cache"))
+        if hasattr(self, "cookies_title"):
+            self.cookies_title.setText(self._tr("cookies_title"))
+            self.cookies_hint.setText(self._tr("cookies_hint"))
+            self.cookies_browser_combo.blockSignals(True)
+            self.cookies_browser_combo.setItemText(0, self._tr("cookies_none"))
+            self.cookies_browser_combo.blockSignals(False)
         self.dir_label.setText(f"{self._tr('dir_prefix')} {self._output_dir}")
         self.btn_pick_dir.setText(self._tr("btn_pick_dir"))
         self.theme_title.setText(self._tr("theme_title"))
@@ -1782,15 +2046,38 @@ class DaunLoaderWindow(QMainWindow):
         return bar
 
     def _style_combo_popup(self, combo: QComboBox) -> None:
+        combo.setMaxVisibleItems(6)
         view = combo.view()
-        view.setStyleSheet("""
-            QListView { background:#17171D; color:#F4F4F5; border:1px solid #555560;
-                        selection-background-color:#393943; selection-color:white; outline:0; }
-            QListView::item { min-height:30px; padding:5px 10px; }
-            QListView::item:hover { background:#292932; }
-            QListView::item:selected { background:#393943; }
-        """)
+        view.setUniformItemSizes(True)
+        view.setSpacing(0)
         view.setFrameShape(QFrame.NoFrame)
+        view.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        view.setStyleSheet("""
+            QListView {
+                background-color: #17171D;
+                color: #F4F4F5;
+                border: 1px solid rgba(255, 255, 255, 0.22);
+                border-radius: 8px;
+                padding: 3px;
+                outline: 0;
+            }
+            QListView::item {
+                height: 28px;
+                padding: 0px 10px;
+                margin: 1px 0px;
+                border-radius: 5px;
+                background: transparent;
+            }
+            QListView::item:hover {
+                background-color: rgba(255, 255, 255, 0.10);
+                color: #FFFFFF;
+            }
+            QListView::item:selected {
+                background-color: #393943;
+                color: #FFFFFF;
+            }
+        """)
 
     def _build_sidebar(self) -> QFrame:
         side = QFrame()
@@ -1858,6 +2145,43 @@ class DaunLoaderWindow(QMainWindow):
         self.library_title.setObjectName("PageTitle")
         layout.addWidget(self.library_title)
 
+        lib_tools = QHBoxLayout()
+        lib_tools.setSpacing(10)
+        self.library_search = QLineEdit()
+        self.library_search.textChanged.connect(lambda _t: self._library_search_timer.start())
+        self.library_filter_combo = QComboBox()
+        self.library_filter_combo.addItems(["Все", "Видео", "Аудио"])
+        self.library_filter_combo.setFixedWidth(130)
+        self._style_combo_popup(self.library_filter_combo)
+        self.library_filter_combo.currentIndexChanged.connect(lambda _i: self._refresh_library())
+        lib_tools.addWidget(self.library_search, 1)
+        lib_tools.addWidget(self.library_filter_combo)
+        layout.addLayout(lib_tools)
+
+        lib_sel_row = QHBoxLayout()
+        lib_sel_row.setSpacing(10)
+        self.library_select_all_cb = QCheckBox()
+        self.library_select_all_cb.setCursor(Qt.PointingHandCursor)
+        self.library_select_all_cb.setStyleSheet("""
+            QCheckBox { color: #D4D4D8; font-size: 12px; spacing: 8px; background: transparent; }
+            QCheckBox::indicator {
+                width: 16px; height: 16px; border-radius: 4px;
+                border: 1px solid rgba(255,255,255,0.28);
+                background: rgba(12,12,16,0.72);
+            }
+            QCheckBox::indicator:checked { background: #FAFAFA; border: 1px solid #FFFFFF; }
+        """)
+        self.library_select_all_cb.toggled.connect(self._toggle_select_all_library)
+        self.library_delete_selected_btn = QPushButton()
+        self.library_delete_selected_btn.setObjectName("SecondaryBtn")
+        self.library_delete_selected_btn.setEnabled(False)
+        self.library_delete_selected_btn.clicked.connect(self._delete_selected_library_files)
+        lib_sel_row.addWidget(self.library_select_all_cb)
+        lib_sel_row.addStretch(1)
+        lib_sel_row.addWidget(self.library_delete_selected_btn)
+        layout.addLayout(lib_sel_row)
+        self._library_checkboxes: list[tuple[QCheckBox, Path]] = []
+
         self.library_scroll = QScrollArea()
         self.library_scroll.setWidgetResizable(True)
         self.library_scroll.setFrameShape(QFrame.NoFrame)
@@ -1872,7 +2196,7 @@ class DaunLoaderWindow(QMainWindow):
         self.library_empty_label.setObjectName("Muted")
         self.library_empty_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.library_empty_label)
-        self._refresh_library()
+        # Defer scanning downloads and decoding thumbnails until the user opens the Library tab.
         return page
 
     def _load_download_metadata(self) -> None:
@@ -1948,6 +2272,16 @@ class DaunLoaderWindow(QMainWindow):
                     pass
         reply.deleteLater()
 
+    @staticmethod
+    def _format_file_size(num_bytes: int) -> str:
+        if num_bytes < 1024:
+            return f"{num_bytes} Б"
+        if num_bytes < 1024 ** 2:
+            return f"{num_bytes / 1024:.1f} КБ"
+        if num_bytes < 1024 ** 3:
+            return f"{num_bytes / (1024 ** 2):.1f} МБ"
+        return f"{num_bytes / (1024 ** 3):.2f} ГБ"
+
     def _refresh_library(self) -> None:
         if not hasattr(self, "library_layout"):
             return
@@ -1958,14 +2292,39 @@ class DaunLoaderWindow(QMainWindow):
                 widget.deleteLater()
 
         self._library_items = []
-        extensions = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".mp3", ".m4a", ".opus", ".wav", ".flac"}
+        self._library_checkboxes = []
+        video_exts = {".mp4", ".mkv", ".webm", ".avi", ".mov"}
+        audio_exts = {".mp3", ".m4a", ".opus", ".wav", ".flac"}
+        extensions = video_exts | audio_exts
+        filter_idx = self.library_filter_combo.currentIndex() if hasattr(self, "library_filter_combo") else 0
+        if filter_idx == 1:
+            allowed_exts = video_exts
+        elif filter_idx == 2:
+            allowed_exts = audio_exts
+        else:
+            allowed_exts = extensions
+        query = self.library_search.text().strip().casefold() if hasattr(self, "library_search") else ""
         try:
-            files = sorted(
-                (f for f in self._output_dir.iterdir() if f.is_file() and f.suffix.lower() in extensions),
+            all_files = sorted(
+                (f for f in self._output_dir.rglob("*") if f.is_file() and f.suffix.lower() in allowed_exts),
                 key=lambda f: f.stat().st_mtime, reverse=True
             )
         except OSError:
+            all_files = []
+
+        if query:
             files = []
+            for f in all_files:
+                meta = self._download_metadata.get(f.stem, {})
+                haystack = " ".join([
+                    str(meta.get("title") or ""),
+                    f.stem,
+                    str(f.parent.name if f.parent != self._output_dir else ""),
+                ]).casefold()
+                if query in haystack:
+                    files.append(f)
+        else:
+            files = all_files
 
         self.library_empty_label.setVisible(not files)
         for file_path in files:
@@ -1974,6 +2333,21 @@ class DaunLoaderWindow(QMainWindow):
             row = QHBoxLayout(card)
             row.setContentsMargins(12, 10, 12, 10)
             row.setSpacing(12)
+
+            select_cb = QCheckBox()
+            select_cb.setCursor(Qt.PointingHandCursor)
+            select_cb.setStyleSheet("""
+                QCheckBox { background: transparent; spacing: 0px; }
+                QCheckBox::indicator {
+                    width: 18px; height: 18px; border-radius: 5px;
+                    border: 1px solid rgba(255,255,255,0.28);
+                    background: rgba(12,12,16,0.72);
+                }
+                QCheckBox::indicator:checked { background: #FAFAFA; border: 1px solid #FFFFFF; }
+            """)
+            select_cb.toggled.connect(lambda _c: self._update_library_selection_ui())
+            row.addWidget(select_cb)
+            self._library_checkboxes.append((select_cb, file_path))
 
             cover = QLabel()
             cover.setFixedSize(112, 66)
@@ -1985,12 +2359,20 @@ class DaunLoaderWindow(QMainWindow):
             thumbnail_url = str(meta.get("thumbnail_url") or "")
             loaded_from_cache = False
             if thumbnail_path:
-                try:
-                    cached = Path(thumbnail_path)
-                    if cached.is_file():
-                        loaded_from_cache = self._set_thumbnail_pixmap(cover, cached.read_bytes())
-                except OSError:
-                    loaded_from_cache = False
+                cached_pm = self._thumb_pixmap_cache.get(thumbnail_path)
+                if cached_pm is not None and not cached_pm.isNull():
+                    cover.setPixmap(cached_pm)
+                    cover.setText("")
+                    loaded_from_cache = True
+                else:
+                    try:
+                        cached = Path(thumbnail_path)
+                        if cached.is_file():
+                            loaded_from_cache = self._set_thumbnail_pixmap(cover, cached.read_bytes())
+                            if loaded_from_cache and cover.pixmap() is not None:
+                                self._thumb_pixmap_cache[thumbnail_path] = cover.pixmap()
+                    except OSError:
+                        loaded_from_cache = False
             if not loaded_from_cache and thumbnail_url:
                 cover.setText("Загрузка…")
                 self._request_thumbnail(thumbnail_url, cover)
@@ -1998,10 +2380,37 @@ class DaunLoaderWindow(QMainWindow):
                 cover.setText("♫" if file_path.suffix.lower() in {".mp3", ".m4a", ".opus", ".wav", ".flac"} else "▶")
             row.addWidget(cover)
 
+            title_col = QVBoxLayout()
+            title_col.setSpacing(2)
             title = QLabel(meta.get("title") or file_path.stem)
             title.setWordWrap(True)
             title.setStyleSheet("font-weight:600;color:#F4F4F5;")
-            row.addWidget(title, 1)
+            title_col.addWidget(title)
+            meta_parts: list[str] = []
+            try:
+                size_text = self._format_file_size(file_path.stat().st_size)
+                ext_text = file_path.suffix.lstrip(".").upper()
+                meta_parts.append(f"{ext_text} · {size_text}")
+            except OSError:
+                pass
+            try:
+                rel_parent = file_path.parent.relative_to(self._output_dir)
+                if str(rel_parent) not in ("", "."):
+                    meta_parts.append(f"📁 {rel_parent}")
+            except ValueError:
+                pass
+            if meta_parts:
+                info_lbl = QLabel(" · ".join(meta_parts))
+                info_lbl.setStyleSheet("color:#A1A1AA;font-size:11px;")
+                title_col.addWidget(info_lbl)
+            row.addLayout(title_col, 1)
+
+            play_btn = QPushButton("▶")
+            play_btn.setFixedSize(38, 36)
+            play_btn.setToolTip("Открыть файл")
+            play_btn.setObjectName("SecondaryBtn")
+            play_btn.clicked.connect(lambda _=False, path=file_path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))))
+            row.addWidget(play_btn)
 
             open_btn = QPushButton()
             open_btn.setIcon(QIcon(str(self._project_dir / "assets" / "folder.png")))
@@ -2023,6 +2432,58 @@ class DaunLoaderWindow(QMainWindow):
             self.library_layout.addWidget(card)
             self._library_items.append(file_path)
         self.library_layout.addStretch()
+        self._update_library_selection_ui()
+
+    def _toggle_select_all_library(self, checked: bool) -> None:
+        for cb, _path in self._library_checkboxes:
+            cb.blockSignals(True)
+            cb.setChecked(checked)
+            cb.blockSignals(False)
+        self._update_library_selection_ui()
+
+    def _update_library_selection_ui(self) -> None:
+        if not hasattr(self, "library_delete_selected_btn"):
+            return
+        total = len(self._library_checkboxes)
+        selected = sum(1 for cb, _path in self._library_checkboxes if cb.isChecked())
+        self.library_delete_selected_btn.setText(f"{self._tr('library_delete_selected')} ({selected})")
+        self.library_delete_selected_btn.setEnabled(selected > 0)
+        if hasattr(self, "library_select_all_cb"):
+            self.library_select_all_cb.blockSignals(True)
+            self.library_select_all_cb.setEnabled(total > 0)
+            self.library_select_all_cb.setChecked(total > 0 and selected == total)
+            self.library_select_all_cb.blockSignals(False)
+
+    def _delete_selected_library_files(self) -> None:
+        paths = [path for cb, path in self._library_checkboxes if cb.isChecked()]
+        if not paths:
+            return
+        is_en = self._lang == "EN"
+        answer = QMessageBox.question(
+            self,
+            "Delete files" if is_en else "Удаление файлов",
+            (f"Delete {len(paths)} selected files?" if is_en else f"Удалить выбранные файлы ({len(paths)} шт.)?"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        errors = 0
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+                for thumb in path.parent.glob(path.stem + ".*"):
+                    if thumb.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                        thumb.unlink(missing_ok=True)
+            except OSError:
+                errors += 1
+        self._refresh_library()
+        if errors:
+            QMessageBox.warning(
+                self,
+                "DaunLoader",
+                (f"Could not delete {errors} file(s)." if is_en else f"Не удалось удалить файлов: {errors}"),
+            )
 
     def _delete_library_file(self, path: Path) -> None:
         answer = QMessageBox.question(self, "Удаление файла", f"Удалить «{path.name}»?",
@@ -2031,7 +2492,7 @@ class DaunLoaderWindow(QMainWindow):
             return
         try:
             path.unlink(missing_ok=True)
-            for thumb in self._output_dir.glob(path.stem + ".*"):
+            for thumb in path.parent.glob(path.stem + ".*"):
                 if thumb.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
                     thumb.unlink(missing_ok=True)
             self._refresh_library()
@@ -2065,9 +2526,49 @@ class DaunLoaderWindow(QMainWindow):
         d_layout.setContentsMargins(24, 24, 24, 24)
         d_layout.setSpacing(14)
 
+        url_row = QHBoxLayout()
+        url_row.setSpacing(8)
         self.url_input = QLineEdit()
         self.url_input.textChanged.connect(self._on_url_changed)
-        d_layout.addWidget(self.url_input)
+        self.paste_btn = QPushButton()
+        self.paste_btn.setObjectName("SecondaryBtn")
+        self.paste_btn.setMinimumHeight(40)
+        self.paste_btn.clicked.connect(self._paste_from_clipboard)
+        url_row.addWidget(self.url_input, 1)
+        url_row.addWidget(self.paste_btn)
+        d_layout.addLayout(url_row)
+
+        # Compact metadata preview card shown after pasting a valid link.
+        self.preview_card = QFrame(glass)
+        self.preview_card.setStyleSheet("""
+            QFrame {
+                background-color: rgba(12, 12, 16, 0.56);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 12px;
+            }
+            QLabel { border: none; background: transparent; }
+        """)
+        p_row = QHBoxLayout(self.preview_card)
+        p_row.setContentsMargins(10, 8, 12, 8)
+        p_row.setSpacing(12)
+        self.preview_thumb = QLabel()
+        self.preview_thumb.setFixedSize(96, 54)
+        self.preview_thumb.setAlignment(Qt.AlignCenter)
+        self.preview_thumb.setStyleSheet("background:rgba(255,255,255,0.06); border-radius:7px; color:#A1A1AA;")
+        p_text = QVBoxLayout()
+        p_text.setSpacing(2)
+        self.preview_title = QLabel()
+        self.preview_title.setWordWrap(True)
+        self.preview_title.setStyleSheet("color:#F4F4F5; font-size:13px; font-weight:600;")
+        self.preview_meta = QLabel()
+        self.preview_meta.setWordWrap(True)
+        self.preview_meta.setStyleSheet("color:#A1A1AA; font-size:11px;")
+        p_text.addWidget(self.preview_title)
+        p_text.addWidget(self.preview_meta)
+        p_row.addWidget(self.preview_thumb)
+        p_row.addLayout(p_text, 1)
+        self.preview_card.setVisible(False)
+        d_layout.addWidget(self.preview_card)
 
         self.mode_bar = LiquidModeBar()
         self.mode_bar.modeChanged.connect(lambda _m: self._apply_mode_opts())
@@ -2110,10 +2611,17 @@ class DaunLoaderWindow(QMainWindow):
         self._style_combo_popup(self.format_combo)
         self.format_combo.currentTextChanged.connect(self._on_video_format_selected)
 
+        self.prores_profile_combo = QComboBox()
+        self.prores_profile_combo.addItems(["422 Proxy", "422 LT", "422 Standard", "422 HQ"])
+        self.prores_profile_combo.setCurrentIndex(2)
+        self.prores_profile_combo.setVisible(False)
+        self._style_combo_popup(self.prores_profile_combo)
+
         media_row.addWidget(self.quality_label)
         media_row.addWidget(self.quality_combo, 1)
         media_row.addWidget(self.format_label)
         media_row.addWidget(self.format_combo, 1)
+        media_row.addWidget(self.prores_profile_combo)
 
         audio_page = QWidget()
         audio_page.setFixedHeight(52)
@@ -2167,10 +2675,83 @@ class DaunLoaderWindow(QMainWindow):
         self._progress_value_anim.setEasingCurve(QEasingCurve.OutCubic)
         d_layout.addWidget(self.progress_bar)
 
+        toggles_row = QHBoxLayout()
+        toggles_row.setSpacing(14)
+        checkbox_qss = """
+            QCheckBox { color: #D4D4D8; font-size: 12px; spacing: 8px; background: transparent; }
+            QCheckBox::indicator {
+                width: 16px; height: 16px; border-radius: 4px;
+                border: 1px solid rgba(255,255,255,0.28);
+                background: rgba(12,12,16,0.72);
+            }
+            QCheckBox::indicator:checked {
+                background: #FAFAFA;
+                border: 1px solid #FFFFFF;
+            }
+        """
+        self.playlist_checkbox = QCheckBox()
+        self.playlist_checkbox.setCursor(Qt.PointingHandCursor)
+        self.playlist_checkbox.setStyleSheet(checkbox_qss)
+        self.playlist_checkbox.toggled.connect(self._on_playlist_toggled)
+        toggles_row.addWidget(self.playlist_checkbox)
+
+        time_edit_qss = """
+            QTimeEdit {
+                background-color: rgba(12, 12, 16, 0.72);
+                color: #F4F4F5;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                border-radius: 9px;
+                padding: 5px 8px;
+                font-size: 12px;
+                font-family: Consolas, monospace;
+            }
+            QTimeEdit:focus { border-color: rgba(255, 255, 255, 0.52); }
+            QTimeEdit:disabled {
+                color: #6B6B76;
+                border-color: rgba(255, 255, 255, 0.08);
+                background-color: rgba(12, 12, 16, 0.35);
+            }
+            QTimeEdit::up-button, QTimeEdit::down-button { width: 14px; border: none; background: transparent; }
+        """
+        self.clip_checkbox = QCheckBox()
+        self.clip_checkbox.setCursor(Qt.PointingHandCursor)
+        self.clip_checkbox.setStyleSheet(checkbox_qss)
+        self.clip_start_input = QTimeEdit(QTime(0, 0, 0))
+        self.clip_start_input.setDisplayFormat("HH:mm:ss")
+        self.clip_start_input.setFixedWidth(96)
+        self.clip_start_input.setStyleSheet(time_edit_qss)
+        self.clip_start_input.setToolTip("Начало (ЧЧ:ММ:СС)")
+        self.clip_end_input = QTimeEdit(QTime(0, 0, 0))
+        self.clip_end_input.setDisplayFormat("HH:mm:ss")
+        self.clip_end_input.setFixedWidth(96)
+        self.clip_end_input.setStyleSheet(time_edit_qss)
+        self.clip_end_input.setToolTip("Конец (00:00:00 = до конца видео)")
+        self.clip_sep = QLabel("—")
+        self.clip_sep.setObjectName("Muted")
+        self.clip_start_input.setEnabled(False)
+        self.clip_sep.setEnabled(False)
+        self.clip_end_input.setEnabled(False)
+        self.clip_checkbox.toggled.connect(self._on_clip_toggled)
+
+        toggles_row.addWidget(self.clip_checkbox)
+        toggles_row.addWidget(self.clip_start_input)
+        toggles_row.addWidget(self.clip_sep)
+        toggles_row.addWidget(self.clip_end_input)
+        toggles_row.addStretch(1)
+        d_layout.addLayout(toggles_row)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
         self.start_btn = QPushButton()
         self.start_btn.setObjectName("PrimaryBtn")
         self.start_btn.clicked.connect(self._toggle_download)
-        d_layout.addWidget(self.start_btn)
+        self.add_queue_btn = QPushButton()
+        self.add_queue_btn.setObjectName("SecondaryBtn")
+        self.add_queue_btn.setMinimumHeight(44)
+        self.add_queue_btn.clicked.connect(self._add_to_queue)
+        btn_row.addWidget(self.start_btn, 1)
+        btn_row.addWidget(self.add_queue_btn)
+        d_layout.addLayout(btn_row)
 
         layout.addWidget(glass)
 
@@ -2185,11 +2766,53 @@ class DaunLoaderWindow(QMainWindow):
         page.setAttribute(Qt.WA_TranslucentBackground, True)
         layout = QVBoxLayout(page)
         layout.setSpacing(12)
+
+        queue_card = QFrame()
+        queue_card.setObjectName("GlassCard")
+        q_layout = QVBoxLayout(queue_card)
+        q_layout.setContentsMargins(16, 12, 16, 12)
+        q_layout.setSpacing(8)
+        q_header = QHBoxLayout()
+        self.queue_title = QLabel()
+        self.queue_title.setStyleSheet("font-size:15px; font-weight:700; color:#FAFAFA;")
+        self.queue_count_badge = QLabel("0")
+        self.queue_count_badge.setObjectName("Badge")
+        self.queue_remove_btn = QPushButton()
+        self.queue_remove_btn.setObjectName("SecondaryBtn")
+        self.queue_remove_btn.clicked.connect(self._remove_selected_queue_item)
+        self.queue_clear_btn = QPushButton()
+        self.queue_clear_btn.setObjectName("SecondaryBtn")
+        self.queue_clear_btn.clicked.connect(self._clear_queue)
+        q_header.addWidget(self.queue_title)
+        q_header.addWidget(self.queue_count_badge)
+        q_header.addStretch(1)
+        q_header.addWidget(self.queue_remove_btn)
+        q_header.addWidget(self.queue_clear_btn)
+        q_layout.addLayout(q_header)
+
+        self.queue_list = QListWidget()
+        self.queue_list.setMaximumHeight(160)
+        self.queue_list.setStyleSheet("""
+            QListWidget {
+                background-color: rgba(12, 12, 16, 0.72);
+                color: #E4E4E7;
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 10px;
+                padding: 4px;
+                font-size: 12px;
+            }
+            QListWidget::item { padding: 6px 8px; border-radius: 6px; }
+            QListWidget::item:selected { background: rgba(255, 255, 255, 0.14); color: #FFFFFF; }
+        """)
+        q_layout.addWidget(self.queue_list)
+        layout.addWidget(queue_card)
+
         self.logs_title = QLabel()
         self.logs_title.setObjectName("PageTitle")
         layout.addWidget(self.logs_title)
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
+        self.log_box.setMaximumBlockCount(1000)
         layout.addWidget(self.log_box, 1)
         return page
 
@@ -2277,10 +2900,43 @@ class DaunLoaderWindow(QMainWindow):
         tray_row.addWidget(self.tray_checkbox, 0, Qt.AlignVCenter)
         layout.addWidget(tray_card)
 
+        cookies_card = QFrame()
+        cookies_card.setObjectName("GlassCard")
+        cookies_row = QHBoxLayout(cookies_card)
+        cookies_row.setContentsMargins(18, 13, 18, 13)
+        cookies_row.setSpacing(14)
+        cookies_text_col = QVBoxLayout()
+        cookies_text_col.setSpacing(3)
+        self.cookies_title = QLabel()
+        self.cookies_title.setStyleSheet("font-weight: 700; font-size: 13px; color: #FAFAFA;")
+        self.cookies_hint = QLabel()
+        self.cookies_hint.setObjectName("Muted")
+        self.cookies_hint.setWordWrap(True)
+        cookies_text_col.addWidget(self.cookies_title)
+        cookies_text_col.addWidget(self.cookies_hint)
+        cookies_row.addLayout(cookies_text_col, 1)
+        self.cookies_browser_combo = QComboBox()
+        self.cookies_browser_combo.addItems(["Не использовать", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"])
+        self.cookies_browser_combo.setFixedWidth(165)
+        self._style_combo_popup(self.cookies_browser_combo)
+        saved_browser = str(self._ui_cfg.get("cookies_browser", "") or "").strip().lower()
+        saved_idx = self.cookies_browser_combo.findText(saved_browser)
+        self.cookies_browser_combo.setCurrentIndex(saved_idx if saved_idx > 0 else 0)
+        self.cookies_browser_combo.currentIndexChanged.connect(self._on_cookies_browser_changed)
+        cookies_row.addWidget(self.cookies_browser_combo, 0, Qt.AlignVCenter)
+        layout.addWidget(cookies_card)
+
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(10)
         self.clear_cache_btn = QPushButton()
         self.clear_cache_btn.setObjectName("SecondaryBtn")
         self.clear_cache_btn.clicked.connect(self._clear_preview_cache)
-        layout.addWidget(self.clear_cache_btn)
+        self.check_updates_btn = QPushButton()
+        self.check_updates_btn.setObjectName("SecondaryBtn")
+        self.check_updates_btn.clicked.connect(self._check_ytdlp_updates)
+        actions_row.addWidget(self.clear_cache_btn, 1)
+        actions_row.addWidget(self.check_updates_btn, 1)
+        layout.addLayout(actions_row)
         layout.addStretch()
         return page
 
@@ -2342,25 +2998,214 @@ class DaunLoaderWindow(QMainWindow):
             combo.blockSignals(previous_block_state)
 
     def _on_video_format_selected(self, text: str) -> None:
-        if not text.startswith("ProRes") or self._ui_cfg.get("suppress_prores_warning", False):
+        is_prores = text.startswith("ProRes")
+        if hasattr(self, "prores_profile_combo"):
+            self.prores_profile_combo.setVisible(is_prores)
+        if not is_prores or self._ui_cfg.get("suppress_prores_warning", False):
             return
         dialog = ProResWarningDialog(self._lang, self)
         if dialog.exec() == QDialog.Accepted and dialog.suppress_checkbox.isChecked():
             self._ui_cfg["suppress_prores_warning"] = True
             self._save_settings()
 
+    @staticmethod
+    def _format_duration(seconds: int) -> str:
+        if seconds <= 0:
+            return ""
+        h, rem = divmod(seconds, 3600)
+        m, s = divmod(rem, 60)
+        return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+    def _apply_quality_items(self, heights: list[int]) -> None:
+        if not hasattr(self, "quality_combo"):
+            return
+        prev_text = self.quality_combo.currentText()
+        if heights:
+            items = [self._tr("quality_max")] + [f"{h}p" for h in heights]
+        else:
+            items = [self._tr("quality_max"), "2160p", "1440p", "1080p", "720p", "480p"]
+        self.quality_combo.blockSignals(True)
+        self.quality_combo.clear()
+        self.quality_combo.addItems(items)
+        idx = self.quality_combo.findText(prev_text)
+        self.quality_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.quality_combo.blockSignals(False)
+
+    def _on_playlist_toggled(self, _checked: bool) -> None:
+        url = self.url_input.text().strip()
+        if url.startswith(("http://", "https://")):
+            self._last_preview_url = ""
+            self._meta_fetch_timer.start()
+
+    def _check_ytdlp_updates(self) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self.check_updates_btn.setEnabled(False)
+        self.check_updates_btn.setText(self._tr("checking_updates"))
+        self._update_worker = YtDlpUpdateWorker()
+        self._update_worker.result.connect(self._on_ytdlp_update_result)
+        self._update_worker.start()
+
+    def _on_ytdlp_update_result(self, current: str, latest: str, error: str) -> None:
+        self.check_updates_btn.setEnabled(True)
+        self.check_updates_btn.setText(self._tr("check_updates"))
+        is_en = self._lang == "EN"
+        if error or not latest:
+            QMessageBox.warning(
+                self,
+                "yt-dlp",
+                (f"Failed to check updates: {error}" if is_en else f"Не удалось проверить обновления: {error}"),
+            )
+            return
+        cur_label = current or ("unknown" if is_en else "неизвестно")
+        if current and current == latest:
+            QMessageBox.information(
+                self,
+                "yt-dlp",
+                (f"You are using the latest yt-dlp version ({current})." if is_en else f"Установлена актуальная версия yt-dlp ({current})."),
+            )
+            return
+        text = (
+            f"Installed: {cur_label}\nLatest: {latest}\n\nOpen the yt-dlp releases page?"
+            if is_en else
+            f"Установлено: {cur_label}\nАктуальная версия: {latest}\n\nОткрыть страницу релизов yt-dlp?"
+        )
+        answer = QMessageBox.question(self, "yt-dlp", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if answer == QMessageBox.Yes:
+            QDesktopServices.openUrl(QUrl("https://github.com/yt-dlp/yt-dlp/releases/latest"))
+
+    def _on_clip_toggled(self, checked: bool) -> None:
+        self.clip_start_input.setEnabled(checked)
+        self.clip_sep.setEnabled(checked)
+        self.clip_end_input.setEnabled(checked)
+
+    def _paste_from_clipboard(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        text = cb.text().strip()
+        if text:
+            self.url_input.setText(text)
+
+    def _try_autofill_clipboard(self) -> None:
+        if self.url_input.text().strip():
+            return
+        cb = QApplication.clipboard()
+        if cb is None:
+            return
+        text = cb.text().strip()
+        if text.startswith(("http://", "https://")) and detect_source(text) != "Другое":
+            self.url_input.setText(text)
+
+    def _start_metadata_fetch(self) -> None:
+        url = self.url_input.text().strip()
+        if not url.startswith(("http://", "https://")):
+            return
+        allow_pl = bool(hasattr(self, "playlist_checkbox") and self.playlist_checkbox.isChecked())
+        cache_key = f"{int(allow_pl)}:{url}"
+        if cache_key == self._last_preview_url:
+            return
+        self._last_preview_url = cache_key
+
+        if self._meta_worker is not None and self._meta_worker.isRunning():
+            self._meta_worker.cancel()
+
+        self.preview_thumb.clear()
+        self.preview_thumb.setText("…")
+        self.preview_title.setText(self._tr("preview_loading"))
+        self.preview_meta.setText("")
+        self.preview_card.setVisible(True)
+
+        worker = MetadataWorker(
+            url,
+            self._project_dir,
+            self._preview_dir,
+            allow_playlist=allow_pl,
+            cookies_browser=str(self._ui_cfg.get("cookies_browser", "") or ""),
+        )
+        worker.loaded.connect(self._on_metadata_loaded)
+        worker.failed.connect(self._on_metadata_failed)
+        self._meta_worker = worker
+        worker.start()
+
+    def _on_metadata_loaded(self, data: dict) -> None:
+        current_url = self.url_input.text().strip()
+        if str(data.get("url") or "").strip() != current_url:
+            return
+        title = str(data.get("title") or "Без названия")
+        uploader = str(data.get("uploader") or "")
+        duration_text = self._format_duration(int(data.get("duration") or 0))
+        is_playlist = bool(data.get("is_playlist"))
+        entry_count = int(data.get("entry_count") or 0)
+        heights = [int(h) for h in (data.get("heights") or []) if isinstance(h, int)]
+        self._last_preview_heights = heights
+        self._apply_quality_items(heights)
+
+        parts: list[str] = []
+        if is_playlist:
+            pl_text = self._tr("preview_playlist")
+            if entry_count > 0:
+                pl_text += f" · {entry_count} {self._tr('preview_items')}"
+            parts.append(pl_text)
+        if uploader:
+            parts.append(uploader)
+        if duration_text and not is_playlist:
+            parts.append(duration_text)
+        if heights:
+            shown = ", ".join(f"{h}p" for h in heights[:5])
+            parts.append(f"{self._tr('preview_formats')} {shown}")
+
+        self.preview_title.setText(title)
+        self.preview_meta.setText(" · ".join(parts))
+
+        thumb_path = str(data.get("thumbnail_path") or "")
+        loaded = False
+        if thumb_path:
+            try:
+                cached = Path(thumb_path)
+                if cached.is_file():
+                    pm = QPixmap()
+                    if pm.loadFromData(cached.read_bytes()):
+                        scaled = pm.scaled(96, 54, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                        x = max(0, (scaled.width() - 96) // 2)
+                        y = max(0, (scaled.height() - 54) // 2)
+                        self.preview_thumb.setPixmap(scaled.copy(x, y, 96, 54))
+                        self.preview_thumb.setText("")
+                        loaded = True
+            except OSError:
+                pass
+        if not loaded:
+            self.preview_thumb.clear()
+            self.preview_thumb.setText("♫" if self.mode_bar.current_mode() == "audio" else "▶")
+        self.preview_card.setVisible(True)
+
+    def _on_metadata_failed(self, _err: str) -> None:
+        if hasattr(self, "preview_card"):
+            self.preview_card.setVisible(False)
+
     def _on_url_changed(self, text: str) -> None:
-        if not text.strip():
+        stripped = text.strip()
+        if not stripped:
+            self._meta_fetch_timer.stop()
+            if self._meta_worker is not None and self._meta_worker.isRunning():
+                self._meta_worker.cancel()
+            self._last_preview_url = ""
+            self._last_preview_heights = []
+            if hasattr(self, "preview_card"):
+                self.preview_card.setVisible(False)
+            self._apply_quality_items([])
             self.source_badge.setText(self._tr("dl_badge_idle"))
             self.mode_bar.set_locked(False)
             self._update_format_options_for_source("")
             self._apply_mode_opts()
             return
-        src = detect_source(text)
+        src = detect_source(stripped)
         self._update_format_options_for_source(src)
         label = self._tr("source_other") if src == "Другое" else src
         self.source_badge.setText(label)
         self._apply_mode_opts()
+        if stripped.startswith(("http://", "https://")):
+            self._meta_fetch_timer.start()
 
     def _pick_bg_image(self) -> None:
         chosen, _ = QFileDialog.getOpenFileName(
@@ -2385,11 +3230,48 @@ class DaunLoaderWindow(QMainWindow):
         self._ui_cfg["minimize_to_tray"] = bool(checked)
         self._save_settings()
 
+    def _on_cookies_browser_changed(self, index: int) -> None:
+        val = "" if index <= 0 else self.cookies_browser_combo.currentText().strip().lower()
+        self._ui_cfg["cookies_browser"] = val
+        self._save_settings()
+
     def _on_theme_changed(self) -> None:
         self._ui_cfg["dimness"] = self.dim_slider.value()
         self.dim_val_label.setText(f"{self.dim_slider.value()}%")
         self._apply_bg_settings()
-        self._save_settings()
+        # Debounce disk writes while dragging the slider.
+        self._save_settings_timer.start()
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime.hasUrls() or mime.hasText():
+            text = mime.text().strip() if mime.hasText() else ""
+            if mime.hasUrls() or text.startswith(("http://", "https://")):
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        mime = event.mimeData()
+        url_text = ""
+        if mime.hasUrls():
+            for qurl in mime.urls():
+                candidate = qurl.toString().strip()
+                if candidate.startswith(("http://", "https://")):
+                    url_text = candidate
+                    break
+        if not url_text and mime.hasText():
+            candidate = mime.text().strip()
+            if candidate.startswith(("http://", "https://")):
+                url_text = candidate
+        if url_text:
+            self.url_input.setText(url_text)
+            if self.stack.currentIndex() != 0:
+                self.nav_bar.set_index(0, animate=True)
+                self._switch_page_animated(0)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def _on_bar_press(self, event) -> None:
         if event.button() == Qt.LeftButton:
@@ -2538,16 +3420,11 @@ class DaunLoaderWindow(QMainWindow):
             self.dir_label.setText(f"{self._tr('dir_prefix')} {self._output_dir}")
             self._save_settings()
 
-    def _toggle_download(self) -> None:
-        if self._worker and self._worker.isRunning():
-            self._worker.cancel()
-            self.start_btn.setEnabled(False)
-            return
-
+    def _build_current_request(self) -> tuple[DownloadRequest, str] | None:
         url = self.url_input.text().strip()
         if not url:
             self.status_label.setText(self._tr("status_need_url"))
-            return
+            return None
 
         mode = self.mode_bar.current_mode()
         is_audio = mode == "audio" or detect_source(url) == "SoundCloud"
@@ -2576,6 +3453,14 @@ class DaunLoaderWindow(QMainWindow):
         else:
             video_codec = "h264"
 
+        download_playlist = bool(hasattr(self, "playlist_checkbox") and self.playlist_checkbox.isChecked())
+        audio_bitrate = self.bitrate_combo.currentText().replace("k", "").strip() if hasattr(self, "bitrate_combo") else "192"
+        use_clip = bool(hasattr(self, "clip_checkbox") and self.clip_checkbox.isChecked())
+        clip_start_time = self.clip_start_input.time() if use_clip else QTime(0, 0, 0)
+        clip_end_time = self.clip_end_input.time() if use_clip else QTime(0, 0, 0)
+        clip_start = clip_start_time.toString("HH:mm:ss") if (use_clip and clip_start_time > QTime(0, 0, 0)) else ""
+        clip_end = clip_end_time.toString("HH:mm:ss") if (use_clip and clip_end_time > QTime(0, 0, 0)) else ""
+        prores_profile = self.prores_profile_combo.currentIndex() if hasattr(self, "prores_profile_combo") else 2
         req = DownloadRequest(
             url=url,
             output_dir=self._output_dir,
@@ -2586,8 +3471,67 @@ class DaunLoaderWindow(QMainWindow):
             ffmpeg_dir=self._project_dir,
             video_codec=video_codec,
             preview_dir=self._preview_dir,
+            download_playlist=download_playlist,
+            audio_bitrate=audio_bitrate,
+            clip_start=clip_start,
+            clip_end=clip_end,
+            prores_profile=prores_profile,
+            cookies_browser=str(self._ui_cfg.get("cookies_browser", "") or ""),
         )
+        preview_title = self.preview_title.text().strip() if (hasattr(self, "preview_card") and self.preview_card.isVisible() and self.preview_title.text() != self._tr("preview_loading")) else ""
+        label = preview_title or url
+        if download_playlist:
+            label = f"[Playlist] {label}"
+        if use_clip and (clip_start or clip_end):
+            label = f"{label} [{clip_start or '0:00'}-{clip_end or 'end'}]"
+        prores_tag = f" {self.prores_profile_combo.currentText()}" if (video_codec == "prores" and hasattr(self, "prores_profile_combo")) else ""
+        fmt_tag = (f"{fmt} · {audio_bitrate}k" if fmt in ("mp3", "m4a") else fmt) if is_audio else f"{quality}{'p' if quality.isdigit() else ''} · {fmt}{prores_tag}"
+        return req, f"{label} ({fmt_tag})"
 
+    def _refresh_queue_view(self) -> None:
+        if not hasattr(self, "queue_list"):
+            return
+        self.queue_list.clear()
+        self.queue_count_badge.setText(str(len(self._download_queue)))
+        if not self._download_queue:
+            placeholder = QListWidgetItem(self._tr("queue_empty"))
+            placeholder.setFlags(Qt.NoItemFlags)
+            self.queue_list.addItem(placeholder)
+            return
+        for idx, (_req, label) in enumerate(self._download_queue, start=1):
+            self.queue_list.addItem(f"{idx}. {label}")
+
+    def _add_to_queue(self) -> None:
+        built = self._build_current_request()
+        if built is None:
+            return
+        req, label = built
+        self._download_queue.append((req, label))
+        self._refresh_queue_view()
+        self.log_box.appendPlainText(f"{self._tr('queue_added')} {label}")
+        self.status_label.setText(f"{self._tr('queue_added')} {len(self._download_queue)}")
+        if not (self._worker and self._worker.isRunning()):
+            self._start_next_from_queue()
+
+    def _remove_selected_queue_item(self) -> None:
+        row = self.queue_list.currentRow()
+        if 0 <= row < len(self._download_queue):
+            self._download_queue.pop(row)
+            self._refresh_queue_view()
+
+    def _clear_queue(self) -> None:
+        self._download_queue.clear()
+        self._refresh_queue_view()
+
+    def _start_next_from_queue(self) -> None:
+        if (self._worker and self._worker.isRunning()) or not self._download_queue:
+            return
+        req, _label = self._download_queue.pop(0)
+        self._refresh_queue_view()
+        self._start_worker(req)
+
+    def _start_worker(self, req: DownloadRequest) -> None:
+        self._queue_cancelled_current = False
         self._progress_value_anim.stop()
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
@@ -2606,12 +3550,26 @@ class DaunLoaderWindow(QMainWindow):
         self._worker.finished_err.connect(self._on_done_err)
         self._worker.start()
 
+    def _toggle_download(self) -> None:
+        if self._worker and self._worker.isRunning():
+            self._queue_cancelled_current = True
+            self._worker.cancel()
+            self.start_btn.setEnabled(False)
+            return
+
+        built = self._build_current_request()
+        if built is None:
+            return
+        req, _label = built
+        self._start_worker(req)
+
     def _on_progress(self, pct: float, status: str) -> None:
         target = max(0, min(100, int(round(pct))))
-        self._progress_value_anim.stop()
-        self._progress_value_anim.setStartValue(self.progress_bar.value())
-        self._progress_value_anim.setEndValue(target)
-        self._progress_value_anim.start()
+        if target != self.progress_bar.value():
+            self._progress_value_anim.stop()
+            self._progress_value_anim.setStartValue(self.progress_bar.value())
+            self._progress_value_anim.setEndValue(target)
+            self._progress_value_anim.start()
         self.status_label.setText(status)
 
     def _finish_ui(self) -> None:
@@ -2624,11 +3582,26 @@ class DaunLoaderWindow(QMainWindow):
         self.status_label.setText(msg)
         self.log_box.appendPlainText(msg)
         self._refresh_library()
+        self._queue_completed_count += 1
+        is_playlist_done = msg.startswith("Плейлист сохранён:")
+        has_more_in_queue = not self._queue_cancelled_current and bool(self._download_queue)
+        if has_more_in_queue:
+            QTimer.singleShot(150, self._start_next_from_queue)
+        else:
+            # Notify mainly for playlists or multi-video queue batches.
+            if (is_playlist_done or self._queue_completed_count >= 2) and hasattr(self, "_tray") and QSystemTrayIcon.isSystemTrayAvailable():
+                notify_text = msg if is_playlist_done else f"Завершено загрузок: {self._queue_completed_count}"
+                self._tray.showMessage(self._tr("tray_done_title"), notify_text, QSystemTrayIcon.Information, 4000)
+            self._queue_completed_count = 0
 
     def _on_done_err(self, err: str) -> None:
         self._finish_ui()
         self.status_label.setText(self._tr("status_error"))
         self.log_box.appendPlainText(f"{self._tr('status_error')}: {err}")
+        if not self._queue_cancelled_current and self._download_queue:
+            QTimer.singleShot(150, self._start_next_from_queue)
+        else:
+            self._queue_completed_count = 0
 
 
 def main() -> None:

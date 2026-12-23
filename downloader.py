@@ -10,10 +10,22 @@ import shutil
 import json
 import os
 import threading
+import time
 from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
-import yt_dlp
+
+
+_YT_DLP_MODULE = None
+
+
+def _get_yt_dlp():
+    """Lazy-import yt-dlp on first download so app startup stays fast."""
+    global _YT_DLP_MODULE
+    if _YT_DLP_MODULE is None:
+        import yt_dlp as _yt_dlp
+        _YT_DLP_MODULE = _yt_dlp
+    return _YT_DLP_MODULE
 
 
 SUPPORTED_SOURCES = ("YouTube", "SoundCloud", "TikTok", "Instagram", "Другое")
@@ -45,23 +57,59 @@ class DownloadRequest:
     ffmpeg_dir: Path | None = None
     preview_dir: Path | None = None
     video_codec: str = "h264"  # "h264" | "mov_h264" | "prores" | "avi"
+    download_playlist: bool = False
+    audio_bitrate: str = "192"
+    clip_start: str = ""
+    clip_end: str = ""
+    prores_profile: int = 2  # 0=Proxy, 1=LT, 2=Standard, 3=HQ
+    cookies_browser: str = ""  # "", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"
+
+
+def _parse_time_to_seconds(value: str) -> float | None:
+    """Parse SS, MM:SS or HH:MM:SS into seconds. Returns None if empty/invalid."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    parts = text.split(":")
+    try:
+        if len(parts) == 1:
+            sec = float(parts[0].replace(",", "."))
+        elif len(parts) == 2:
+            sec = int(parts[0]) * 60 + float(parts[1].replace(",", "."))
+        elif len(parts) == 3:
+            sec = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2].replace(",", "."))
+        else:
+            return None
+        return sec if sec >= 0 else None
+    except ValueError:
+        return None
 
 
 def _clean_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", text).strip()
 
 
+_RUNTIME_VERSION_CACHE: dict[str, tuple[int, ...]] = {}
+_FFMPEG_ENCODERS_CACHE: dict[str, set[str]] = {}
+
+
 def _runtime_version(executable: str, runtime_name: str) -> tuple[int, ...]:
     """Read a runtime version without assuming that PATH points at a valid install."""
+    cache_key = f"{runtime_name}:{executable}"
+    if cache_key in _RUNTIME_VERSION_CACHE:
+        return _RUNTIME_VERSION_CACHE[cache_key]
     try:
         result = subprocess.run(
             [executable, "--version"], capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         output = (result.stdout or result.stderr or "").strip()
         match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", output)
         if result.returncode == 0 and match:
-            return tuple(int(part or 0) for part in match.groups())
+            version = tuple(int(part or 0) for part in match.groups())
+            _RUNTIME_VERSION_CACHE[cache_key] = version
+            return version
     except (OSError, subprocess.SubprocessError):
         pass
     return ()
@@ -116,6 +164,150 @@ def _download_preview(url: str, page_url: str, preview_dir: Path | None) -> str:
         return ""
 
 
+def _configure_js_runtime(opts: dict, ffmpeg_dir: Path | None, log_fn: Callable[[str], None] | None = None) -> None:
+    """Attach Deno (>=2.3) or Node.js (>=22) to yt-dlp options when available."""
+    deno_path = _find_deno(ffmpeg_dir)
+    node_path = shutil.which("node")
+    runtime_path = None
+    runtime_name = None
+    version: tuple[int, ...] = ()
+    if deno_path:
+        version = _runtime_version(deno_path, "deno")
+        if version >= (2, 3, 0):
+            runtime_path, runtime_name = deno_path, "deno"
+        elif log_fn:
+            log_fn("WARN: Найден Deno, но нужен Deno 2.3.0 или новее.")
+    if runtime_path is None and node_path:
+        version = _runtime_version(node_path, "node")
+        if version >= (22, 0, 0):
+            runtime_path, runtime_name = node_path, "node"
+        elif log_fn:
+            log_fn("WARN: Найден Node.js, но нужен Node.js 22 или новее.")
+    if runtime_path and runtime_name:
+        opts["js_runtimes"] = {runtime_name: {"path": runtime_path}}
+        if log_fn:
+            log_fn(f"JavaScript runtime: {runtime_name} ({'.'.join(map(str, version))})")
+            if runtime_name == "deno":
+                log_fn("YouTube EJS: разрешена загрузка актуальных скриптов из npm.")
+            else:
+                log_fn("YouTube EJS: разрешена загрузка актуальных скриптов с GitHub.")
+    elif log_fn:
+        log_fn(
+            "WARN: Для актуального YouTube-извлечения нужен Deno >= 2.3 или Node.js >= 22. "
+            "Запусти install_youtube_support.bat из папки программы."
+        )
+
+
+def _pick_best_thumbnail(info: dict, fallback_page_url: str, preview_dir: Path | None, log_fn: Callable[[str], None] | None = None) -> tuple[str, str]:
+    """Download the best working preview thumbnail into preview_dir."""
+    thumbnails = info.get("thumbnails") or []
+    candidates = []
+    primary_url = info.get("thumbnail") or ""
+    if primary_url:
+        candidates.append({"url": primary_url, "width": 0, "height": 0})
+    candidates.extend(item for item in thumbnails if isinstance(item, dict) and item.get("url"))
+    candidates = sorted(
+        {item.get("url"): item for item in candidates if item.get("url")}.values(),
+        key=lambda item: (item.get("width") or 0) * (item.get("height") or 0),
+        reverse=True,
+    )
+    page_url = str(info.get("webpage_url") or fallback_page_url)
+    for candidate in candidates:
+        candidate_url = str(candidate.get("url") or "")
+        cached_path = _download_preview(candidate_url, page_url, preview_dir)
+        if cached_path:
+            return candidate_url, cached_path
+    if candidates and log_fn:
+        log_fn("Не удалось скачать обложку: источник не отдал изображение. Ссылка сохранена для повторной попытки.")
+    return (str(candidates[0].get("url") or "") if candidates else ""), ""
+
+
+class MetadataWorker(QThread):
+    """Fetch video/playlist preview metadata and real available heights without downloading."""
+    loaded = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, url: str, ffmpeg_dir: Path | None = None, preview_dir: Path | None = None, allow_playlist: bool = False, cookies_browser: str = "") -> None:
+        super().__init__()
+        self.url = url.strip()
+        self.ffmpeg_dir = ffmpeg_dir
+        self.preview_dir = preview_dir
+        self.allow_playlist = bool(allow_playlist)
+        self.cookies_browser = str(cookies_browser or "").strip().lower()
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        if not self.url or self._cancel_event.is_set():
+            return
+        yt_dlp = _get_yt_dlp()
+        opts: dict = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "noplaylist": not self.allow_playlist,
+            "socket_timeout": 15,
+            "extractor_retries": 2,
+        }
+        if self.allow_playlist:
+            opts["extract_flat"] = "in_playlist"
+        if self.cookies_browser:
+            opts["cookiesfrombrowser"] = (self.cookies_browser,)
+        _configure_js_runtime(opts, self.ffmpeg_dir, log_fn=None)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(self.url, download=False) or {}
+            if self._cancel_event.is_set():
+                return
+
+            entries = info.get("entries")
+            is_playlist = entries is not None or info.get("_type") in ("playlist", "multi_video")
+            entry_list = [e for e in (entries or []) if isinstance(e, dict)] if is_playlist else []
+            entry_count = len(entry_list) if entry_list else int(info.get("playlist_count") or 0)
+
+            title = str(info.get("title") or info.get("playlist_title") or "Без названия")
+            uploader = str(info.get("uploader") or info.get("channel") or info.get("creator") or "")
+            duration = int(info.get("duration") or 0)
+
+            heights: set[int] = set()
+            if not is_playlist:
+                for fmt in (info.get("formats") or []):
+                    vcodec = str(fmt.get("vcodec") or "none")
+                    height = fmt.get("height")
+                    if vcodec != "none" and isinstance(height, int) and height >= 144:
+                        heights.add(height)
+
+            thumb_source = info
+            if is_playlist and not thumb_source.get("thumbnail") and not thumb_source.get("thumbnails") and entry_list:
+                thumb_source = entry_list[0]
+            thumbnail_url, thumbnail_path = _pick_best_thumbnail(thumb_source, self.url, self.preview_dir)
+            if self._cancel_event.is_set():
+                return
+
+            self.loaded.emit({
+                "url": self.url,
+                "title": title,
+                "uploader": uploader,
+                "duration": duration,
+                "is_playlist": is_playlist,
+                "entry_count": entry_count,
+                "heights": sorted(heights, reverse=True),
+                "thumbnail_url": thumbnail_url,
+                "thumbnail_path": thumbnail_path,
+            })
+        except Exception as exc:
+            if not self._cancel_event.is_set():
+                self.failed.emit(str(exc))
+
+
+def _safe_folder_name(name: str) -> str:
+    """Sanitize a playlist/channel title for use as a Windows folder name."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name or "").strip().rstrip(". ")
+    return cleaned[:100].strip().rstrip(". ") or "Playlist"
+
+
 class DownloadWorker(QThread):
     progress = Signal(float, str)   # percent (0..100), status_text
     log_line = Signal(str)
@@ -151,7 +343,7 @@ class DownloadWorker(QThread):
 
     def _raise_if_cancelled(self) -> None:
         if self._cancelled:
-            raise yt_dlp.utils.DownloadCancelled("Отменено пользователем")
+            raise _get_yt_dlp().utils.DownloadCancelled("Отменено пользователем")
 
     def _cleanup_cancelled_files(self) -> None:
         """Delete only files created in the destination folder by this task."""
@@ -181,27 +373,41 @@ class DownloadWorker(QThread):
                     "WARN: Для TikTok не установлен curl-cffi. Запусти install_youtube_support.bat "
                     "или install_youtube_support.py из среды Python, в которой работает DaunLoader."
                 )
-        # Keep the original media title as the filename; do not append video IDs.
+        # Default to saving directly into the output folder. Subfolders are created
+        # in run() only when a URL actually resolves to a playlist/channel.
         outtmpl = str(req.output_dir / "%(title).180B.%(ext)s")
 
+        last_progress_emit = 0.0
+
         def hook(d: dict) -> None:
+            nonlocal last_progress_emit
             self._raise_if_cancelled()
+
+            info_dict = d.get("info_dict") or {}
+            pl_index = info_dict.get("playlist_index")
+            pl_count = info_dict.get("n_entries") or info_dict.get("playlist_count")
+            prefix = f"[{pl_index}/{pl_count}] " if (req.download_playlist and pl_index and pl_count) else ""
 
             status = d.get("status")
             if status == "downloading":
+                now = time.monotonic()
+                if now - last_progress_emit < 0.15:
+                    return
+                last_progress_emit = now
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 downloaded = d.get("downloaded_bytes") or 0
                 pct = (downloaded / total * 100.0) if total else 0.0
                 speed = _clean_ansi(d.get("_speed_str") or "")
                 eta = _clean_ansi(d.get("_eta_str") or "")
-                msg = f"Загрузка: {pct:.1f}%"
+                msg = f"{prefix}Загрузка: {pct:.1f}%"
                 if speed:
                     msg += f" · {speed}"
                 if eta:
                     msg += f" · ETA {eta}"
                 self.progress.emit(min(max(pct, 0.0), 100.0), msg)
             elif status == "finished":
-                self.progress.emit(98.0, "Обработка и склейка...")
+                last_progress_emit = time.monotonic()
+                self.progress.emit(98.0, f"{prefix}Обработка и склейка...")
 
         class Logger:
             def __init__(self, emit_fn: Callable[[str], None]) -> None:
@@ -221,7 +427,8 @@ class DownloadWorker(QThread):
             "outtmpl": outtmpl,
             "progress_hooks": [hook],
             "logger": Logger(self.log_line.emit),
-            "noplaylist": True,
+            "noplaylist": not req.download_playlist,
+            "ignoreerrors": "only_download" if req.download_playlist else False,
             "quiet": True,
             "no_warnings": True,
             # Covers are shown from their remote URL in the library, never saved beside media.
@@ -238,52 +445,34 @@ class DownloadWorker(QThread):
 
         if req.ffmpeg_dir and (req.ffmpeg_dir / "ffmpeg.exe").exists():
             opts["ffmpeg_location"] = str(req.ffmpeg_dir)
+        cookies_browser = str(req.cookies_browser or "").strip().lower()
+        if cookies_browser:
+            opts["cookiesfrombrowser"] = (cookies_browser,)
+            self.log_line.emit(f"Cookies: используются из браузера {cookies_browser}.")
 
         # Modern YouTube formats need the yt-dlp EJS challenge solver and a
         # supported JS runtime. Deno is preferred; Node is a fallback.
-        deno_path = _find_deno(req.ffmpeg_dir)
-        node_path = shutil.which("node")
-        runtime_path = None
-        runtime_name = None
-        if deno_path:
-            version = _runtime_version(deno_path, "deno")
-            if version >= (2, 3, 0):
-                runtime_path, runtime_name = deno_path, "deno"
-                # The installer provides yt-dlp[default], which includes yt-dlp-ejs.
-                # Keep the installed solver local rather than downloading it per run.
-            else:
-                self.log_line.emit("WARN: Найден Deno, но нужен Deno 2.3.0 или новее.")
-        if runtime_path is None and node_path:
-            version = _runtime_version(node_path, "node")
-            if version >= (22, 0, 0):
-                runtime_path, runtime_name = node_path, "node"
-                # The default yt-dlp extra includes the EJS challenge solver package.
-            else:
-                self.log_line.emit("WARN: Найден Node.js, но нужен Node.js 22 или новее.")
-        if runtime_path:
-            opts["js_runtimes"] = {runtime_name: {"path": runtime_path}}
-            self.log_line.emit(f"JavaScript runtime: {runtime_name} ({'.'.join(map(str, version))})")
-            if runtime_name == "deno":
-                self.log_line.emit("YouTube EJS: разрешена загрузка актуальных скриптов из npm.")
-            else:
-                self.log_line.emit("YouTube EJS: разрешена загрузка актуальных скриптов с GitHub.")
-        else:
-            self.log_line.emit(
-                "WARN: Для актуального YouTube-извлечения нужен Deno >= 2.3 или Node.js >= 22. "
-                "Запусти install_youtube_support.bat из папки программы."
-            )
+        _configure_js_runtime(opts, req.ffmpeg_dir, log_fn=self.log_line.emit)
 
         height_filter = "" if req.quality == "best" else f"[height<={req.quality}]"
 
         if req.mode == "audio":
             opts["format"] = "bestaudio/best"
-            opts["postprocessors"] = [
+            bitrate = re.sub(r"[^0-9]", "", str(req.audio_bitrate or "192")) or "192"
+            postprocessors = [
                 {
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": req.audio_codec,
-                    "preferredquality": "192" if req.audio_codec == "mp3" else "0",
+                    "preferredquality": bitrate if req.audio_codec in ("mp3", "m4a") else "0",
                 }
             ]
+            # Embed metadata tags and cover art directly inside MP3/M4A files.
+            # yt-dlp removes the temporary thumbnail file automatically after embedding.
+            if req.audio_codec in ("mp3", "m4a"):
+                opts["writethumbnail"] = True
+                postprocessors.append({"key": "FFmpegMetadata", "add_metadata": True})
+                postprocessors.append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
+            opts["postprocessors"] = postprocessors
         elif req.mode == "video":
             # Prefer a muxed H.264/AAC MP4 source when H.264 is requested. This
             # avoids an unnecessary VP9/AV1 -> H.264 encode on common YouTube files.
@@ -308,33 +497,32 @@ class DownloadWorker(QThread):
                 opts["format"] = f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
                 opts["merge_output_format"] = "mkv"
 
+        # Optional time-range trimming ("Скачать фрагмент").
+        start_sec = _parse_time_to_seconds(req.clip_start)
+        end_sec = _parse_time_to_seconds(req.clip_end)
+        if start_sec is not None or end_sec is not None:
+            range_start = 0.0 if start_sec is None else start_sec
+            range_end = float("inf") if end_sec is None else end_sec
+            if range_end > range_start:
+                yt_dlp = _get_yt_dlp()
+                opts["download_ranges"] = yt_dlp.utils.download_range_func(None, [(range_start, range_end)])
+                opts["force_keyframes_at_cuts"] = True
+                start_label = req.clip_start.strip() or "0:00"
+                end_label = req.clip_end.strip() or "end"
+                self.log_line.emit(f"Обрезка фрагмента: {start_label} → {end_label}")
+            else:
+                self.log_line.emit("WARN: Некорректный диапазон обрезки (конец <= начала); скачиваю целиком.")
+
         return opts
 
-    def _probe_stream_codecs(self, source: Path) -> tuple[str, str, bool | None]:
+    def _probe_media_info(self, source: Path) -> tuple[str, str, bool | None, dict]:
+        """Read video/audio codec names and first audio stream details in one ffprobe call."""
         ffprobe = (self.req.ffmpeg_dir / "ffprobe.exe") if self.req.ffmpeg_dir else None
         if not ffprobe or not ffprobe.exists():
-            return "", "", None
-        cmd = [str(ffprobe), "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", str(source)]
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        if result.returncode != 0:
-            return "", "", None
-        try:
-            streams = json.loads(result.stdout).get("streams", [])
-            video = next((x.get("codec_name", "") for x in streams if x.get("codec_type") == "video"), "")
-            audio_streams = [x for x in streams if x.get("codec_type") == "audio"]
-            audio = audio_streams[0].get("codec_name", "") if audio_streams else ""
-            return video, audio, bool(audio_streams)
-        except (ValueError, TypeError):
-            return "", "", None
-
-    def _probe_audio_details(self, source: Path) -> dict:
-        """Read the first audio stream's technical metadata for safe AVI handling."""
-        ffprobe = (self.req.ffmpeg_dir / "ffprobe.exe") if self.req.ffmpeg_dir else None
-        if not ffprobe or not ffprobe.exists():
-            return {}
+            return "", "", None, {}
         cmd = [
-            str(ffprobe), "-v", "error", "-select_streams", "a:0",
-            "-show_entries", "stream=codec_name,channels,channel_layout,sample_rate,sample_fmt",
+            str(ffprobe), "-v", "error",
+            "-show_entries", "stream=codec_type,codec_name,channels,channel_layout,sample_rate,sample_fmt",
             "-of", "json", str(source),
         ]
         try:
@@ -344,11 +532,15 @@ class DownloadWorker(QThread):
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode != 0:
-                return {}
+                return "", "", None, {}
             streams = json.loads(result.stdout).get("streams", [])
-            return streams[0] if streams else {}
+            video = next((x.get("codec_name", "") for x in streams if x.get("codec_type") == "video"), "")
+            audio_streams = [x for x in streams if x.get("codec_type") == "audio"]
+            audio_details = audio_streams[0] if audio_streams else {}
+            audio = audio_details.get("codec_name", "")
+            return video, audio, bool(audio_streams), audio_details
         except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-            return {}
+            return "", "", None, {}
 
     @staticmethod
     def _avi_audio_layout_override(audio_details: dict) -> tuple[list[str], str]:
@@ -381,21 +573,27 @@ class DownloadWorker(QThread):
         return [], ""
 
     def _ffmpeg_has_encoder(self, ffmpeg: Path, encoder_name: str) -> bool:
-        """Check whether the bundled FFmpeg build includes a named encoder."""
-        try:
-            result = subprocess.run(
-                [str(ffmpeg), "-hide_banner", "-encoders"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if result.returncode != 0:
+        """Check whether the bundled FFmpeg build includes a named encoder (cached)."""
+        cache_key = str(ffmpeg)
+        if cache_key not in _FFMPEG_ENCODERS_CACHE:
+            encoders: set[str] = set()
+            try:
+                result = subprocess.run(
+                    [str(ffmpeg), "-hide_banner", "-encoders"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if result.returncode == 0:
+                    for line in (result.stdout + "\n" + result.stderr).splitlines():
+                        match = re.match(r"^\s*[A-Z\.]{6}\s+([^\s]+)", line)
+                        if match:
+                            encoders.add(match.group(1))
+                    _FFMPEG_ENCODERS_CACHE[cache_key] = encoders
+                else:
+                    return False
+            except (OSError, subprocess.SubprocessError):
                 return False
-            return any(
-                re.search(r"\b" + re.escape(encoder_name) + r"\b", line) is not None
-                for line in (result.stdout + "\n" + result.stderr).splitlines()
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
+        return encoder_name in _FFMPEG_ENCODERS_CACHE[cache_key]
 
     def _transcode_video(self, info: dict) -> str:
         """Create the requested container; prefer stream-copy or NVENC over CPU encoding."""
@@ -417,8 +615,8 @@ class DownloadWorker(QThread):
         is_mov_h264 = self.req.video_codec == "mov_h264"
         is_avi = self.req.video_codec == "avi"
         suffix = ".mov" if (is_prores or is_mov_h264) else (".avi" if is_avi else ".mp4")
-        video_codec, audio_codec, has_audio = self._probe_stream_codecs(source)
-        audio_details = self._probe_audio_details(source) if is_avi and has_audio else {}
+        video_codec, audio_codec, has_audio, probed_audio_details = self._probe_media_info(source)
+        audio_details = probed_audio_details if is_avi and has_audio else {}
         avi_audio_input_args: list[str] = []
         avi_audio_layout = ""
         avi_audio_channels = 0
@@ -505,17 +703,41 @@ class DownloadWorker(QThread):
                 ]
                 attempts.append(("MOV: резервное кодирование CPU", cpu_args))
         elif is_prores:
-            # prores_aw is generally the faster FFmpeg ProRes implementation. It is
-            # still CPU encoding; use the standard ProRes 422 profile for editing.
-            if self._ffmpeg_has_encoder(ffmpeg, "prores_aw"):
-                codec_args = ["-c:v", "prores_aw", "-profile:v", "2", "-pix_fmt", "yuv422p10le", *audio_args]
-                attempts.append(("ProRes MOV (CPU)", codec_args))
-                fallback_args = ["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le", "-threads", "0", *audio_args]
-                attempts.append(("ProRes MOV (резервный CPU-кодировщик)", fallback_args))
-                self.log_line.emit("ProRes: сначала используется prores_aw; он может кодировать быстрее, но всё равно нагружает CPU.")
+            # Multi-core ProRes 422 Standard encoding:
+            # - prores_ks supports slice-level threading (-thread_type slice -threads 0)
+            #   and scales well on modern CPUs with 6+ logical threads.
+            # - prores_aw with -threads 0 is faster on smaller CPUs or as fallback.
+            cpu_threads = os.cpu_count() or 1
+            profile_id = str(max(0, min(3, int(self.req.prores_profile))))
+            profile_names = {"0": "Proxy", "1": "LT", "2": "Standard", "3": "HQ"}
+            profile_label = profile_names.get(profile_id, "Standard")
+            prores_ks_args = [
+                "-c:v", "prores_ks", "-profile:v", profile_id, "-pix_fmt", "yuv422p10le",
+                "-thread_type", "slice", "-threads", "0", "-mbs_per_slice", "8",
+                *audio_args,
+            ]
+            prores_aw_args = [
+                "-c:v", "prores_aw", "-profile:v", profile_id, "-pix_fmt", "yuv422p10le",
+                "-threads", "0", *audio_args,
+            ]
+            has_prores_aw = self._ffmpeg_has_encoder(ffmpeg, "prores_aw")
+            has_prores_ks = self._ffmpeg_has_encoder(ffmpeg, "prores_ks")
+            if has_prores_ks and (cpu_threads >= 6 or not has_prores_aw):
+                attempts.append((f"ProRes 422 {profile_label} (CPU, multi-core)", prores_ks_args))
+                if has_prores_aw:
+                    attempts.append((f"ProRes 422 {profile_label} (резервный prores_aw)", prores_aw_args))
+                self.log_line.emit(
+                    f"ProRes 422 {profile_label}: используется многопоточный prores_ks (slice, {cpu_threads} потоков)."
+                )
+            elif has_prores_aw:
+                attempts.append((f"ProRes 422 {profile_label} (CPU, multi-core)", prores_aw_args))
+                if has_prores_ks:
+                    attempts.append((f"ProRes 422 {profile_label} (резервный prores_ks)", prores_ks_args))
+                self.log_line.emit(
+                    f"ProRes 422 {profile_label}: используется prores_aw (-threads 0, {cpu_threads} потоков)."
+                )
             else:
-                codec_args = ["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le", "-threads", "0", *audio_args]
-                attempts.append(("ProRes MOV (CPU)", codec_args))
+                attempts.append((f"ProRes 422 {profile_label} (CPU)", prores_ks_args))
         elif is_avi:
             # TikTok and other social platforms may provide MP4 files with extra
             # data/subtitle tracks or unusual AAC/Opus audio layouts. Explicitly
@@ -572,13 +794,18 @@ class DownloadWorker(QThread):
                     target.unlink()
             except OSError:
                 pass
-            container_args = [] if is_avi else ["-movflags", "+faststart"]
+            # Skip +faststart for ProRes MOV: rewriting multi-GB intra-frame files
+            # just to relocate the moov atom wastes significant time and disk I/O.
+            container_args = [] if (is_avi or is_prores) else ["-movflags", "+faststart"]
+            # Do not force single-threaded filtering for ProRes (yuv420p -> yuv422p10le).
+            filter_thread_args = ["-threads", "0"] if is_prores else ["-filter_threads", "1"]
             cmd = [
                 str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
-                "-filter_threads", "1",
+                *filter_thread_args,
                 *avi_audio_input_args, "-i", str(source),
                 *codec_args, *container_args, "-progress", "pipe:1", "-nostats", str(target),
             ]
+            last_ffmpeg_emit = 0.0
             with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as error_log:
                 process = subprocess.Popen(
                     cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=error_log, text=True,
@@ -597,6 +824,10 @@ class DownloadWorker(QThread):
                         if not line:
                             break
                         if line.startswith("out_time_ms=") and duration > 0:
+                            now = time.monotonic()
+                            if now - last_ffmpeg_emit < 0.2:
+                                continue
+                            last_ffmpeg_emit = now
                             try:
                                 out_seconds = int(line.split("=", 1)[1].strip()) / 1_000_000.0
                                 pct = max(0.0, min(100.0, out_seconds / duration * 100.0))
@@ -605,7 +836,7 @@ class DownloadWorker(QThread):
                                 pass
                     return_code = process.wait()
                     self._raise_if_cancelled()
-                except yt_dlp.utils.DownloadCancelled:
+                except _get_yt_dlp().utils.DownloadCancelled:
                     if process.poll() is None:
                         try:
                             process.terminate()
@@ -644,7 +875,7 @@ class DownloadWorker(QThread):
                     self.log_line.emit(f"WARN: {label} не запустился; пробую следующий доступный кодировщик.")
                     error_label = "FFmpeg/GPU: "
                 elif is_prores:
-                    self.log_line.emit("WARN: prores_aw завершился ошибкой; пробую prores_ks.")
+                    self.log_line.emit(f"WARN: {label} завершился ошибкой; пробую резервный кодировщик ProRes.")
                     error_label = "FFmpeg/ProRes: "
                 elif is_avi:
                     self.log_line.emit(f"WARN: {label} не удалось; пробую резервный вариант AVI.")
@@ -673,13 +904,83 @@ class DownloadWorker(QThread):
         return str(target)
 
     def run(self) -> None:
+        yt_dlp = _get_yt_dlp()
         try:
             self.req.output_dir.mkdir(parents=True, exist_ok=True)
             self._files_before_task = {p.resolve() for p in self.req.output_dir.iterdir() if p.is_file()}
             opts = self._build_ydl_opts()
+            if self.req.download_playlist:
+                # Probe cheaply before downloading so single videos are NEVER placed
+                # inside a channel/playlist subfolder even if the checkbox is enabled.
+                probe_opts = {
+                    "quiet": True,
+                    "no_warnings": True,
+                    "skip_download": True,
+                    "noplaylist": False,
+                    "extract_flat": "in_playlist",
+                    "socket_timeout": 15,
+                }
+                if "js_runtimes" in opts:
+                    probe_opts["js_runtimes"] = opts["js_runtimes"]
+                if "cookiesfrombrowser" in opts:
+                    probe_opts["cookiesfrombrowser"] = opts["cookiesfrombrowser"]
+                try:
+                    with yt_dlp.YoutubeDL(probe_opts) as probe_ydl:
+                        probe_info = probe_ydl.extract_info(self.req.url, download=False, process=False) or {}
+                    probe_is_playlist = (
+                        probe_info.get("entries") is not None
+                        or probe_info.get("_type") in ("playlist", "multi_video")
+                    )
+                    if probe_is_playlist:
+                        folder_name = _safe_folder_name(str(probe_info.get("title") or "Playlist"))
+                        opts["outtmpl"] = str(
+                            self.req.output_dir / folder_name / "%(playlist_index&{:02d} - |)s%(title).160B.%(ext)s"
+                        )
+                except Exception:
+                    pass
             self.log_line.emit(f"Старт ({self.req.mode}): {self.req.url}")
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(self.req.url, download=True) or {}
+                raw_entries = info.get("entries")
+                is_playlist = self.req.download_playlist and (
+                    raw_entries is not None or info.get("_type") in ("playlist", "multi_video")
+                )
+                if is_playlist:
+                    entries = [e for e in (raw_entries or []) if isinstance(e, dict)]
+                    playlist_title = info.get("title") or "Плейлист"
+                    processed = 0
+                    for idx, entry in enumerate(entries, start=1):
+                        self._raise_if_cancelled()
+                        entry_title = entry.get("title") or f"Файл {idx}"
+                        self._last_prepared_filename = ""
+                        try:
+                            self._last_prepared_filename = ydl.prepare_filename(entry)
+                        except Exception:
+                            pass
+                        try:
+                            encoded_path = self._transcode_video(entry)
+                            if encoded_path:
+                                self.log_line.emit(f"[{idx}/{len(entries)}] Видео закодировано: {Path(encoded_path).name}")
+                        except Exception as entry_exc:
+                            if self._cancelled:
+                                raise
+                            self.log_line.emit(f"WARN: [{idx}/{len(entries)}] {entry_title}: {entry_exc}")
+                        try:
+                            file_stem = Path(ydl.prepare_filename(entry)).stem
+                        except Exception:
+                            file_stem = entry_title
+                        thumb_url, thumb_path = _pick_best_thumbnail(entry, self.req.url, self.req.preview_dir)
+                        self.finished_meta.emit({
+                            "file_stem": file_stem,
+                            "title": entry_title,
+                            "thumbnail_url": str(thumb_url or ""),
+                            "thumbnail_path": thumb_path,
+                        })
+                        processed += 1
+                    self.progress.emit(100.0, "Готово")
+                    self.finished_ok.emit(f"Плейлист сохранён: {playlist_title} ({processed} шт.)")
+                    return
+
                 title = info.get("title") or "Файл"
                 try:
                     self._last_prepared_filename = ydl.prepare_filename(info)
@@ -694,31 +995,9 @@ class DownloadWorker(QThread):
                     file_stem = Path(ydl.prepare_filename(info)).stem
                 except Exception:
                     file_stem = title
-                thumbnails = info.get("thumbnails") or []
-                candidates = []
-                primary_url = info.get("thumbnail") or ""
-                if primary_url:
-                    candidates.append({"url": primary_url, "width": 0, "height": 0})
-                candidates.extend(item for item in thumbnails if item.get("url"))
-                # Try several provider variants: the first URL can be expired or blocked.
-                candidates = sorted(
-                    {item.get("url"): item for item in candidates if item.get("url")}.values(),
-                    key=lambda item: (item.get("width") or 0) * (item.get("height") or 0),
-                    reverse=True,
+                thumbnail_url, thumbnail_path = _pick_best_thumbnail(
+                    info, self.req.url, self.req.preview_dir, log_fn=self.log_line.emit
                 )
-                page_url = str(info.get("webpage_url") or self.req.url)
-                thumbnail_url = ""
-                thumbnail_path = ""
-                for candidate in candidates:
-                    candidate_url = str(candidate.get("url") or "")
-                    cached_path = _download_preview(candidate_url, page_url, self.req.preview_dir)
-                    if cached_path:
-                        thumbnail_url = candidate_url
-                        thumbnail_path = cached_path
-                        break
-                if candidates and not thumbnail_path:
-                    self.log_line.emit("Не удалось скачать обложку: источник не отдал изображение. Ссылка сохранена для повторной попытки.")
-                    thumbnail_url = str(candidates[0].get("url") or "")
                 self.finished_meta.emit({
                     "file_stem": file_stem,
                     "title": title,
