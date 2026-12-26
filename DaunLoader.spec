@@ -74,7 +74,7 @@ exe = EXE(
     analysis.scripts,
     [],
     exclude_binaries=True,
-    name="DaunLoader",
+    name="DaunLoader_updated",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -94,5 +94,5 @@ collection = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="DaunLoader",
+    name="DaunLoader_updated",
 )
