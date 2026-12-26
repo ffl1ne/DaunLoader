@@ -64,6 +64,10 @@ DaunLoader is an open-source project. Feel free to explore the source code, fork
 Thanks for checking out DaunLoader!
 
 # DaunLoader - RU
+<p align="center">
+  <img src="assets/logo.png" width="500" alt="DaunLoader application preview">
+</p>
+
 
 DaunLoader — настольное приложение для Windows, предназначенное для скачивания видео и аудио с поддерживаемых медиаплатформ, конвертации форматов и использования настраиваемых анимированных фонов.
 
