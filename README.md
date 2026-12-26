@@ -1,4 +1,4 @@
-# DaunLoader
+# DaunLoader - EN
 
 DaunLoader — Windows desktop application for downloading video and audio from supported media platforms, with format conversion and customizable animated backgrounds.
 ## Preview
@@ -59,7 +59,7 @@ DaunLoader is an open-source project. Feel free to explore the source code, fork
 
 Thanks for checking out DaunLoader!
 
-# DaunLoader
+# DaunLoader - RU
 
 DaunLoader — настольное приложение для Windows, предназначенное для скачивания видео и аудио с поддерживаемых медиаплатформ, конвертации форматов и использования настраиваемых анимированных фонов.
 
